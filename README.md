@@ -45,7 +45,7 @@
 - **Smart resume** — interrupted batches are re-queued automatically on the next run.
 - **Measured savings** — only reports space saved from real, verified file sizes.
 - **Non-interactive mode** — fully scriptable with `--yes`, `--json`, `--dry-run`.
-- **Branding** — adds `Encoded by PrestonCash` to output metadata.
+- **Branding** — adds `Encoded by Prestoncash` to output metadata.
 
 ---
 
