@@ -3,7 +3,7 @@
 > Interactive CLI tool for batch-encoding movies, TV series and anime to HEVC (H.265) using
 > FFmpeg — without ever touching your originals.
 
-[![CI](https://github.com/PrestonCash/Prestron-Media-Encoder/actions/workflows/ci.yml/badge.svg)](https://github.com/PrestonCash/Prestron-Media-Encoder/actions/workflows/ci.yml)
+[![CI](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml/badge.svg)](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/prestron-media-encoder)](https://www.npmjs.com/package/prestron-media-encoder)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -305,4 +305,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Small PRs with a clear description are a
 
 MIT — see [LICENSE](LICENSE).
 
-> Encoded by PrestonCash
+> Encoded by Prestoncash
