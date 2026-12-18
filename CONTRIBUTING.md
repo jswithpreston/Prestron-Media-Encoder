@@ -13,7 +13,7 @@ Thank you for your interest in contributing!
 ### Setup
 
 ```bash
-git clone https://github.com/PrestonCash/Prestron-Media-Encoder.git
+git clone https://github.com/Prestoncash/Prestron-Media-Encoder.git
 cd Prestron-Media-Encoder
 nvm use
 npm install
