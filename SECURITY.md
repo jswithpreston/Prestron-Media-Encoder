@@ -11,7 +11,7 @@
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Instead, report them privately via GitHub's
-[Security Advisories](https://github.com/PrestonCash/Prestron-Media-Encoder/security/advisories/new).
+[Security Advisories](https://github.com/jswithpreston/Prestron-Media-Encoder/security/advisories/new).
 
 You can expect an acknowledgement within 72 hours and a fix or mitigation plan within 14 days
 for high-severity issues.
