@@ -239,7 +239,20 @@ export function App({
   useEffect(() => {
     if (batchState.phase === "ready" && !initialCardShownRef.current) {
       initialCardShownRef.current = true;
-      if (batchState.files.some((f) => f.mediaInfo !== null)) setActivePanel("kind");
+      // Non-modal: a startup panel would turn on mouse reporting and swallow `q`
+      // at the idle prompt. Offer the kind picker as a hint instead (/kind opens it).
+      const top = suggestKinds(
+        batchState.files.map((f) => ({ path: f.path, mediaInfo: f.mediaInfo, episode: f.episode })),
+      )[0];
+      if (top && batchState.files.some((f) => f.mediaInfo !== null)) {
+        appendLog(() => (
+          <Box>
+            <Text dimColor>
+              Looks like {top.kind} ({top.reason}). Type /kind to pick a preset.
+            </Text>
+          </Box>
+        ));
+      }
       appendLog(() => (
         <StartupCard
           rootDir={rootDir}

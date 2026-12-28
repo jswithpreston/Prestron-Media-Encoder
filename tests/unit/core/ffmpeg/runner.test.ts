@@ -47,7 +47,7 @@ describe("runEncode — abort handling (CORE-M3)", () => {
     const ac = new AbortController();
     const out = `/tmp/prestron-abort-${String(Date.now())}.part`;
     const p = runEncode(
-      ["-hide_banner", "-f", "lavfi", "-i", "testsrc=d=600:s=64x64:r=5", "-f", "null", out],
+      ["-hide_banner", "-re", "-f", "lavfi", "-i", "testsrc=d=600:s=64x64:r=5", "-f", "null", out],
       {
         signal: ac.signal,
         killGraceMs: 2000,
