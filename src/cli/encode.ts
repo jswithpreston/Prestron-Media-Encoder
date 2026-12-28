@@ -22,6 +22,7 @@ import type { VideoAction } from "../core/policy/planBuilder.js";
 import type { FfmpegCapabilities } from "../core/ffmpeg/capabilities.js";
 import { execaRunner } from "../platform/execaRunner.js";
 import { setResumeHint } from "../platform/signals.js";
+import { MEDIA_KINDS } from "./kinds.js";
 import { getCapabilities } from "./getCapabilities.js";
 import { binariesFromCommand, type Binaries } from "./binaries.js";
 import {
@@ -38,6 +39,7 @@ import {
   disambiguateRunFiles,
   findLatestBatch,
   openBatchSession,
+  persistBatchOptions,
   runBatch,
   type RunFile,
 } from "./batchRunner.js";
@@ -145,6 +147,17 @@ export function resolveFlowOptions(
       `Warning: active batch was started with profile "${stored.profile}" but --profile ${raw.profile} was given; using "${raw.profile}".`,
     );
   }
+  if (
+    latest?.status === "active" &&
+    stored?.kind != null &&
+    raw.kind !== undefined &&
+    raw.kind !== stored.kind
+  ) {
+    throw new ExitError(
+      EXIT_USAGE,
+      `Error: the active batch in ${dir} was started with --kind ${stored.kind}; cannot switch to ${raw.kind} mid-batch. Finish or discard the batch first.`,
+    );
+  }
   return normalizeOptions(raw, stored ?? DEFAULT_OPTIONS);
 }
 
@@ -182,6 +195,12 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     const session = await openBatchSession({ store, rootDir: dir, options });
     release = session.release;
     setResumeHint(dir);
+    // Remember explicit overrides (incl. --kind) for later resumes.
+    if (!persistBatchOptions(store, session.batch, options) && Object.keys(ctx.raw).length > 0) {
+      reporter.error(
+        "Warning: could not store the new options with the batch (journal limitation).",
+      );
+    }
 
     for (const p of session.recovery.stalePartFilesRemoved) {
       reporter.info(`  [Recovery] Removed stale part file: ${basename(p)}`);
@@ -414,6 +433,7 @@ async function runDryRun(
 /** Add the planning flags shared by encode and resume. */
 export function addPlanningOptions(cmd: Command): Command {
   return cmd
+    .option("--kind <kind>", `Media kind preset: ${MEDIA_KINDS.join("|")}`)
     .option("--profile <name>", "Profile: auto|movie|series|anime|conservative (default: auto)")
     .option("--crf <n>", "Override CRF (0-51)")
     .option("--preset <name>", "Override x265 preset")

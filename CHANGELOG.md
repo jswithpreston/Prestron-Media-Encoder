@@ -8,6 +8,19 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## Unreleased
 
+### Changed
+
+- Audit wave 1: hardened crash recovery and resume (PID identity checks, state-guarded job
+  reset), ffmpeg planning, CLI error handling and CI (see `docs/recovery.md`,
+  `docs/architecture.md`).
+- `runSampleEncode` (`/calibrate`) accepts an `AbortSignal` that kills the sample ffmpeg
+  (SIGTERM, then SIGKILL after 2s) so quitting no longer leaves an orphan process.
+- `JournalStore.updateBatchOptions(batchId, optionsJson): boolean` rewrites a batch's
+  `options_json`; it only applies to `active` batches.
+- Integration tests use `describe.skipIf` when ffmpeg/libx265 is missing; set
+  `PRESTRON_REQUIRE_FFMPEG=1` to fail instead. The pty e2e test fails when node-pty is missing
+  and `PRESTRON_REQUIRE_PTY=1` is set, and now typechecks with or without node-pty installed.
+
 ### Added
 
 - Interactive Ink TUI (`prestron` / `pme`): startup screen, guided encode flow, slash commands,

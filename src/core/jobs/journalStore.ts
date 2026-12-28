@@ -81,6 +81,13 @@ export interface JournalStore {
   /** Update mutable batch fields. */
   updateBatch(id: string, updates: Partial<Pick<Batch, "status" | "finishedAt">>): void;
 
+  /**
+   * Rewrite a batch's options_json (e.g. when resuming with changed options).
+   * State-guarded: only applies while the batch status is 'active'; returns
+   * true if the row was updated, false if the batch is missing or not active.
+   */
+  updateBatchOptions(batchId: string, optionsJson: string): boolean;
+
   /** Create a new job record. Returns the created job with generated id. */
   createJob(job: Omit<Job, "id">): Job;
 

@@ -20,6 +20,7 @@ import { type MediaInfo } from "../../core/probe/index.js";
 import { probeBatch } from "../../core/probe/batchProbe.js";
 import { type EncodePlan } from "../../core/policy/planBuilder.js";
 import { openJournalStore } from "../../core/jobs/journalDb.js";
+import type { MediaKind } from "../../core/media/kind.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 import type { EncodeProgress } from "../../core/ffmpeg/progressParser.js";
 import type { FfmpegCapabilities } from "../../core/ffmpeg/capabilities.js";
@@ -77,6 +78,7 @@ export interface BatchState {
 }
 
 export interface BatchOptions {
+  kind?: MediaKind | null | undefined;
   profile?: ProfileName | undefined;
   crfOverride?: number | undefined;
   presetOverride?: string | undefined;
@@ -121,6 +123,7 @@ function toNormalized(o: BatchOptions, profileOverride?: ProfileName): Normalize
     overwrite: o.overwrite ?? false,
     namingTemplate: null,
     branding: o.brandingEnabled !== false,
+    kind: o.kind ?? null,
   };
 }
 

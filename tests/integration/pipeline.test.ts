@@ -6,7 +6,8 @@
  *           branding tag, kill mid-encode (AbortSignal), skip existing output,
  *           disk-space failure path.
  *
- * All tests use real ffmpeg lavfi clips; they are skipped if ffmpeg is not installed.
+ * All tests use real ffmpeg lavfi clips; suites are skipped (describe.skipIf) when ffmpeg/libx265 is missing,
+ * unless PRESTRON_REQUIRE_FFMPEG=1, in which case the file fails hard.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -148,7 +149,24 @@ async function generateMultiStreamClip(outputPath: string): Promise<void> {
 
 let tmpDir: string;
 let caps: FfmpegCapabilities;
-let skipAll = false;
+
+async function ffmpegHasLibx265(): Promise<boolean> {
+  try {
+    const r = await execa("ffmpeg", ["-hide_banner", "-encoders"], { reject: false });
+    return r.exitCode === 0 && /\blibx265\b/.test(r.stdout);
+  } catch {
+    return false;
+  }
+}
+
+const ffmpegUsable = (await ffmpegAvailable()) && (await ffmpegHasLibx265());
+const requireFfmpeg = process.env["PRESTRON_REQUIRE_FFMPEG"] === "1";
+if (!ffmpegUsable && requireFfmpeg) {
+  throw new Error(
+    "PRESTRON_REQUIRE_FFMPEG=1 but ffmpeg with libx265 is not available; integration tests cannot be skipped",
+  );
+}
+const skipAll = !ffmpegUsable;
 
 /** Path to a 4-second multi-stream source clip for M2 tests. */
 let multiClipPath: string;
@@ -156,7 +174,6 @@ let multiClipPath: string;
 let multiClipDir: string;
 
 beforeAll(async () => {
-  skipAll = !(await ffmpegAvailable());
   if (skipAll) return;
 
   tmpDir = await mkdtemp(join(tmpdir(), "prestron-integration-"));
@@ -189,7 +206,7 @@ afterAll(async () => {
 // M1 tests (unchanged from previous milestone)
 // ---------------------------------------------------------------------------
 
-describe("integration: scan → probe → classify → plan", () => {
+describe.skipIf(skipAll)("integration: scan → probe → classify → plan", () => {
   it("skips when ffmpeg is not installed", () => {
     expect(typeof skipAll).toBe("boolean");
   });
@@ -320,7 +337,7 @@ describe("integration: scan → probe → classify → plan", () => {
 // M2 tests
 // ---------------------------------------------------------------------------
 
-describe("integration M2: encode → verify → promote", () => {
+describe.skipIf(skipAll)("integration M2: encode → verify → promote", () => {
   it("sha256 of source is identical before and after encoding", async () => {
     if (skipAll) return;
 

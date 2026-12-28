@@ -48,7 +48,7 @@ const mockMediaInfo: MediaInfo = {
     isVfr: false,
     bitrateKbps: 2000,
     isBitrateDerived: false,
-    bpp: 0.040,
+    bpp: 0.04,
   },
   audio: [
     {

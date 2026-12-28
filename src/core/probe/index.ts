@@ -21,6 +21,7 @@ import {
   type VideoStream,
   type AudioStream,
   type SubtitleStream,
+  type FfprobeOutput,
   type AttachmentStream,
 } from "./schemas.js";
 import { parseFraction } from "../scanner/episodeParser.js";
@@ -153,6 +154,11 @@ export interface MediaInfo {
   coverArt?: VideoStreamRef[] | undefined;
   /** Additional real video streams beyond the primary one. */
   extraVideoStreams?: VideoStreamRef[] | undefined;
+  /**
+   * "audio" when the file has no real video stream (`video` is then a zeroed placeholder with
+   * codec "none"). Absent or "video" for ordinary video files.
+   */
+  mediaClass?: "video" | "audio" | undefined;
 }
 
 export interface ProbeOptions {
@@ -371,6 +377,136 @@ export function computeBpp(
 // Public API
 // ---------------------------------------------------------------------------
 
+function mapChapters(chapters: FfprobeOutput["chapters"]): ChapterInfo[] {
+  return chapters.map((ch) => {
+    const startTimeSecs = ch.start_time ? parseFloat(ch.start_time) : (ch.start ?? 0);
+    const endTimeSecs = ch.end_time ? parseFloat(ch.end_time) : (ch.end ?? 0);
+    const title = ch.tags?.["title"] ?? ch.tags?.["TITLE"];
+    return {
+      ...(ch.id !== undefined ? { id: ch.id } : {}),
+      startTimeSecs,
+      endTimeSecs,
+      ...(title !== undefined ? { title } : {}),
+    };
+  });
+}
+
+/** Parse every valid audio stream; also totals the reported per-stream bitrates. */
+function parseAudioStreams(streams: { codec_type?: string | undefined }[]): {
+  audioInfo: AudioInfo[];
+  totalAudioBitrateKbps: number;
+} {
+  let totalAudioBitrateKbps = 0;
+  const audioInfo: AudioInfo[] = streams
+    .filter((s) => s.codec_type === "audio")
+    .flatMap((s) => {
+      const r = AudioStreamSchema.safeParse(s);
+      if (!r.success) return [];
+      const a: AudioStream = r.data;
+      const lang = a.tags?.["language"] ?? a.tags?.["LANGUAGE"];
+      const title = a.tags?.["title"] ?? a.tags?.["TITLE"];
+      const isDefault = a.disposition?.["default"] === 1 || a.disposition?.["default"] === "1";
+      const isForced = a.disposition?.["forced"] === 1 || a.disposition?.["forced"] === "1";
+      const sampleRateHz = a.sample_rate ? parseInt(a.sample_rate, 10) : undefined;
+      let bitrateKbps: number | undefined;
+      if (a.bit_rate) {
+        const br = parseInt(a.bit_rate, 10);
+        if (!isNaN(br) && br > 0) {
+          bitrateKbps = Math.round(br / 1000);
+          totalAudioBitrateKbps += bitrateKbps;
+        }
+      }
+
+      return [
+        {
+          index: a.index,
+          codec: a.codec_name ?? "unknown",
+          channels: a.channels ?? 2,
+          ...(a.channel_layout !== undefined ? { channelLayout: a.channel_layout } : {}),
+          ...(sampleRateHz !== undefined && !isNaN(sampleRateHz) ? { sampleRateHz } : {}),
+          ...(bitrateKbps !== undefined ? { bitrateKbps } : {}),
+          ...(lang !== undefined ? { language: lang } : {}),
+          ...(title !== undefined ? { title } : {}),
+          isDefault,
+          isForced,
+        },
+      ];
+    });
+  return { audioInfo, totalAudioBitrateKbps };
+}
+
+/** True when the probed file has no real video stream (music / audio-only). */
+export function isAudioOnly(info: Pick<MediaInfo, "mediaClass">): boolean {
+  return info.mediaClass === "audio";
+}
+
+interface AudioOnlyInput {
+  path: string;
+  streams: FfprobeOutput["streams"];
+  coverStreams: FfprobeOutput["streams"];
+  chapters: FfprobeOutput["chapters"];
+  container: string;
+  containerLongName: string | undefined;
+  tags: Record<string, string>;
+  encoderTag: string | undefined;
+  durationSecs: number;
+  sizeBytes: number;
+  overallBitrateKbps: number;
+}
+
+/** Build a MediaInfo for a file with audio but no real video (video is a zeroed placeholder). */
+function buildAudioOnlyInfo(i: AudioOnlyInput): MediaInfo {
+  const { audioInfo } = parseAudioStreams(i.streams);
+  // Ogg/Opus/M4A often carry tags on the audio stream rather than the container.
+  const rawFirst = i.streams.find((s) => s.codec_type === "audio") as
+    { tags?: Record<string, string> | undefined } | undefined;
+  const tags: Record<string, string> = { ...(rawFirst?.tags ?? {}), ...i.tags };
+  const coverArt: VideoStreamRef[] = i.coverStreams.map((s) => ({
+    index: s.index,
+    codec: (s as { codec_name?: string }).codec_name ?? "unknown",
+    attachedPic: true,
+  }));
+  const chapters = mapChapters(i.chapters);
+  const placeholder: VideoInfo = {
+    codec: "none",
+    pixFmt: "none",
+    bitDepth: 0,
+    width: 0,
+    height: 0,
+    fps: 0,
+    avgFps: 0,
+    isVfr: false,
+    fieldOrder: "unknown",
+    isHdr: false,
+    isDolbyVision: false,
+    bitrateKbps: 0,
+    isBitrateDerived: false,
+    bpp: 0,
+  };
+  return {
+    path: i.path,
+    container: i.container,
+    ...(i.containerLongName !== undefined ? { containerLongName: i.containerLongName } : {}),
+    durationSecs: i.durationSecs,
+    sizeBytes: i.sizeBytes,
+    overallBitrateKbps: i.overallBitrateKbps,
+    bitrateKbps: i.overallBitrateKbps,
+    video: placeholder,
+    audio: audioInfo,
+    subtitles: [],
+    attachments: [],
+    attachmentCount: 0,
+    chapterCount: i.chapters.length,
+    chapters,
+    tags,
+    ...(i.encoderTag !== undefined ? { encoderTag: i.encoderTag } : {}),
+    nonVideoSizeBytes: i.sizeBytes,
+    coverArt,
+    extraVideoStreams: [],
+    mediaClass: "audio",
+  };
+}
+
 /** Error thrown when probing fails (corrupt file, timeout, parse error). */
 /**
  * Arguments restricting ffmpeg/ffprobe to the plain `file` protocol so a
@@ -490,10 +626,28 @@ export async function probeFile(
   const realVideo = videoStreams.filter((s) => !isAttachedPic(s as { disposition?: unknown }));
   const rawVideoStream = realVideo[0];
   if (!rawVideoStream) {
-    throw new ProbeError(
-      filePath,
-      videoStreams.length > 0 ? "no video stream found (only cover art)" : "no video stream found",
-    );
+    const hasAudio = data.streams.some((s) => s.codec_type === "audio");
+    if (!hasAudio) {
+      throw new ProbeError(
+        filePath,
+        videoStreams.length > 0
+          ? "no video stream found (only cover art)"
+          : "no video stream found",
+      );
+    }
+    return buildAudioOnlyInfo({
+      path: filePath,
+      streams: data.streams,
+      coverStreams: videoStreams.filter((s) => isAttachedPic(s as { disposition?: unknown })),
+      chapters: data.chapters,
+      container,
+      containerLongName,
+      tags,
+      encoderTag,
+      durationSecs,
+      sizeBytes,
+      overallBitrateKbps,
+    });
   }
   const toRef = (s: (typeof videoStreams)[number], attachedPic: boolean): VideoStreamRef => ({
     index: s.index,
@@ -585,42 +739,7 @@ export async function probeFile(
   }
 
   // --- Audio streams ---
-  let totalAudioBitrateKbps = 0;
-  const audioInfo: AudioInfo[] = data.streams
-    .filter((s) => s.codec_type === "audio")
-    .flatMap((s) => {
-      const r = AudioStreamSchema.safeParse(s);
-      if (!r.success) return [];
-      const a: AudioStream = r.data;
-      const lang = a.tags?.["language"] ?? a.tags?.["LANGUAGE"];
-      const title = a.tags?.["title"] ?? a.tags?.["TITLE"];
-      const isDefault = a.disposition?.["default"] === 1 || a.disposition?.["default"] === "1";
-      const isForced = a.disposition?.["forced"] === 1 || a.disposition?.["forced"] === "1";
-      const sampleRateHz = a.sample_rate ? parseInt(a.sample_rate, 10) : undefined;
-      let bitrateKbps: number | undefined;
-      if (a.bit_rate) {
-        const br = parseInt(a.bit_rate, 10);
-        if (!isNaN(br) && br > 0) {
-          bitrateKbps = Math.round(br / 1000);
-          totalAudioBitrateKbps += bitrateKbps;
-        }
-      }
-
-      return [
-        {
-          index: a.index,
-          codec: a.codec_name ?? "unknown",
-          channels: a.channels ?? 2,
-          ...(a.channel_layout !== undefined ? { channelLayout: a.channel_layout } : {}),
-          ...(sampleRateHz !== undefined && !isNaN(sampleRateHz) ? { sampleRateHz } : {}),
-          ...(bitrateKbps !== undefined ? { bitrateKbps } : {}),
-          ...(lang !== undefined ? { language: lang } : {}),
-          ...(title !== undefined ? { title } : {}),
-          isDefault,
-          isForced,
-        },
-      ];
-    });
+  const { audioInfo, totalAudioBitrateKbps } = parseAudioStreams(data.streams);
 
   // --- Subtitle streams ---
   const subtitleInfo: SubtitleInfo[] = data.streams
@@ -725,17 +844,7 @@ export async function probeFile(
   };
 
   // --- Chapters ---
-  const chapters: ChapterInfo[] = data.chapters.map((ch) => {
-    const startTimeSecs = ch.start_time ? parseFloat(ch.start_time) : (ch.start ?? 0);
-    const endTimeSecs = ch.end_time ? parseFloat(ch.end_time) : (ch.end ?? 0);
-    const title = ch.tags?.["title"] ?? ch.tags?.["TITLE"];
-    return {
-      ...(ch.id !== undefined ? { id: ch.id } : {}),
-      startTimeSecs,
-      endTimeSecs,
-      ...(title !== undefined ? { title } : {}),
-    };
-  });
+  const chapters = mapChapters(data.chapters);
 
   return {
     path: filePath,

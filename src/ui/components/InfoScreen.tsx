@@ -61,7 +61,7 @@ export function InfoScreen({
 
   const est = useMemo(() => {
     if (!mediaInfo || !rec) return null;
-    return estimateSize(mediaInfo, rec, currentProfile);
+    return estimateSize(mediaInfo, rec, currentProfile === "auto" ? undefined : currentProfile);
   }, [mediaInfo, rec, currentProfile]);
 
   useInput((input, key) => {

@@ -44,25 +44,38 @@ export function StartupCard({
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const info = f.mediaInfo!;
     const rec = recommend(info, undefined, { profileOverride: currentProfile });
-    const est = estimateSize(info, rec, currentProfile);
+    const est = estimateSize(info, rec, currentProfile === "auto" ? undefined : currentProfile);
     return { mediaInfo: info, recommendation: rec, estimate: est };
   });
 
   const folderSummary = items.length > 0 ? computeFolderSummary(items) : null;
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+      marginBottom={1}
+    >
       {/* Folder header */}
       <Box>
-        <Text bold color="cyan">Folder: </Text>
+        <Text bold color="cyan">
+          Folder:{" "}
+        </Text>
         <Text>{rootDir}</Text>
       </Box>
 
       {/* Files list / Empty folder message */}
       {files.length === 0 ? (
         <Box flexDirection="column" marginY={1}>
-          <Text bold color="yellow">No video files found here</Text>
-          <Text dimColor>Hint: Place video files in this directory or type /scan &lt;path&gt; to scan another location.</Text>
+          <Text bold color="yellow">
+            No video files found here
+          </Text>
+          <Text dimColor>
+            Hint: Place video files in this directory or type /scan &lt;path&gt; to scan another
+            location.
+          </Text>
         </Box>
       ) : (
         <Box flexDirection="column" marginTop={1}>
@@ -91,8 +104,12 @@ export function StartupCard({
           })}
           {remainingCount > 0 && (
             <Box paddingLeft={1}>
-              <Text dimColor>… and {String(remainingCount)} more file{remainingCount > 1 ? "s" : ""} · Type </Text>
-              <Text bold color="yellow">/files</Text>
+              <Text dimColor>
+                … and {String(remainingCount)} more file{remainingCount > 1 ? "s" : ""} · Type{" "}
+              </Text>
+              <Text bold color="yellow">
+                /files
+              </Text>
               <Text dimColor> to browse all {String(files.length)}</Text>
             </Box>
           )}
@@ -101,7 +118,9 @@ export function StartupCard({
           {folderSummary && (
             <Box flexDirection="column" marginTop={1} paddingLeft={1}>
               <Box>
-                <Text bold color="white">Analysis: </Text>
+                <Text bold color="white">
+                  Analysis:{" "}
+                </Text>
                 <Text color="green">{String(folderSummary.encodeCount)} encode</Text>
                 <Text dimColor>, </Text>
                 <Text color="gray">{String(folderSummary.skipCount)} skip</Text>
@@ -119,15 +138,23 @@ export function StartupCard({
                 )}
               </Box>
               <Box>
-                <Text bold color="white">Est. Folder Savings: </Text>
+                <Text bold color="white">
+                  Est. Folder Savings:{" "}
+                </Text>
                 <Text color="cyan">
-                  {formatBytes(folderSummary.estimatedSavings.minBytes)} – {formatBytes(folderSummary.estimatedSavings.maxBytes)}
+                  {formatBytes(folderSummary.estimatedSavings.minBytes)} –{" "}
+                  {formatBytes(folderSummary.estimatedSavings.maxBytes)}
                 </Text>
                 <Text dimColor>
-                  {" "}(likely ~{formatBytes(folderSummary.estimatedSavings.likelyBytes)}, ~{String(folderSummary.estimatedSavings.likelyPercent)}%)
+                  {" "}
+                  (likely ~{formatBytes(folderSummary.estimatedSavings.likelyBytes)}, ~
+                  {String(folderSummary.estimatedSavings.likelyPercent)}%)
                 </Text>
               </Box>
-              <Text dimColor>Type /files to browse file details or /info &lt;number&gt; to inspect a specific file.</Text>
+              <Text dimColor>
+                Type /files to browse file details or /info &lt;number&gt; to inspect a specific
+                file.
+              </Text>
             </Box>
           )}
         </Box>
@@ -135,7 +162,9 @@ export function StartupCard({
 
       {/* FFmpeg status */}
       <Box marginTop={1}>
-        <Text bold color="cyan">FFmpeg: </Text>
+        <Text bold color="cyan">
+          FFmpeg:{" "}
+        </Text>
         {ffmpegCaps ? (
           <Text color="green">
             v{ffmpegCaps.version.raw} (libx265: {ffmpegCaps.hasLibx265 ? "ready" : "missing"})

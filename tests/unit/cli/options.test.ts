@@ -6,6 +6,9 @@ import {
   serializeOptions,
   DEFAULT_OPTIONS,
 } from "../../../src/cli/batchOptions.js";
+import { applyKindToOptions, getKindPreset } from "../../../src/cli/kinds.js";
+import { persistBatchOptions } from "../../../src/cli/batchRunner.js";
+import type { JournalStore } from "../../../src/core/jobs/journalStore.js";
 import { resolveBinaries } from "../../../src/cli/binaries.js";
 import { ExitError } from "../../../src/cli/errors.js";
 import { createSqliteJournalStore } from "../../../src/core/jobs/sqliteJournalStore.js";
@@ -58,6 +61,65 @@ describe("batch options", () => {
     expect(merged.profile).toBe("anime");
     expect(merged.crf).toBe(20);
     expect(merged.preset).toBe("slow");
+  });
+});
+
+describe("--kind", () => {
+  it("validates and normalizes the kind flag", () => {
+    expect(() => validateFlags({ kind: "bogus" })).toThrow(ExitError);
+    expect(() => validateFlags({ kind: "musicVideo" })).not.toThrow();
+    expect(normalizeOptions({ kind: "anime" }).kind).toBe("anime");
+    expect(DEFAULT_OPTIONS.kind).toBeNull();
+  });
+
+  it("round-trips through stored JSON and ignores invalid stored kinds", () => {
+    const o = normalizeOptions({ kind: "music" });
+    expect(parseStoredOptions(serializeOptions(o))?.kind).toBe("music");
+    expect(parseStoredOptions(JSON.stringify({ kind: "nope" }))?.kind).toBeNull();
+  });
+
+  it("applyKindToOptions fills unset values and keeps explicit ones", () => {
+    const filled = applyKindToOptions(normalizeOptions({ kind: "anime" }));
+    expect(filled.profile).toBe("anime");
+    expect(filled.crf).toBe(getKindPreset("anime").crf ?? null);
+    const explicit = applyKindToOptions(normalizeOptions({ kind: "anime", crf: "30" }));
+    expect(explicit.crf).toBe(30);
+    expect(applyKindToOptions(DEFAULT_OPTIONS)).toBe(DEFAULT_OPTIONS);
+  });
+
+  it("resume reuses the stored kind and refuses switching on an active batch", () => {
+    const store = createSqliteJournalStore(":memory:");
+    store.createBatch({
+      rootPath: "/media",
+      createdAt: 1,
+      status: "active",
+      optionsJson: serializeOptions(normalizeOptions({ kind: "series" })),
+    });
+    const warn = vi.fn();
+    expect(resolveFlowOptions(store, "/media", {}, warn).kind).toBe("series");
+    expect(resolveFlowOptions(store, "/media", { kind: "series" }, warn).kind).toBe("series");
+    expect(() => resolveFlowOptions(store, "/media", { kind: "movie" }, warn)).toThrow(ExitError);
+    store.close();
+  });
+
+  it("persistBatchOptions writes back only when the store supports it", () => {
+    const store = createSqliteJournalStore(":memory:");
+    const batch = store.createBatch({
+      rootPath: "/m",
+      createdAt: 1,
+      status: "active",
+      optionsJson: serializeOptions(DEFAULT_OPTIONS),
+    });
+    const next = normalizeOptions({ kind: "movie" });
+    const supported =
+      typeof (store as { updateBatchOptions?: unknown }).updateBatchOptions === "function";
+    expect(persistBatchOptions(store, batch, next)).toBe(supported);
+    expect(persistBatchOptions(store, batch, DEFAULT_OPTIONS)).toBe(true);
+    const upd = vi.fn(() => true);
+    const fake = { updateBatchOptions: upd } as unknown as JournalStore;
+    expect(persistBatchOptions(fake, batch, next)).toBe(true);
+    expect(upd).toHaveBeenCalledWith(batch.id, serializeOptions(next));
+    store.close();
   });
 });
 

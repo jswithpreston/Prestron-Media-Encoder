@@ -10,6 +10,8 @@
 import { readdir, stat } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
 import { parseEpisode, type ParsedEpisode } from "./episodeParser.js";
+import { AUDIO_EXTENSIONS } from "../media/extensions.js";
+import type { MediaKind } from "../media/kind.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,6 +25,8 @@ export interface ScannedFile {
   sizeBytes: number;
   mtimeMs: number;
   episode: ParsedEpisode | null;
+  /** "audio" for music files; absent for video. */
+  mediaClass?: "video" | "audio";
 }
 
 export interface ScanOptions {
@@ -33,6 +37,13 @@ export interface ScanOptions {
   /** Not yet used in M1 — reserved for glob filtering in M2. */
   includeGlobs?: string[];
   excludeGlobs?: string[];
+  /**
+   * Which files to collect: "video" (default), "audio" (mp3 flac m4a ogg opus wav ...) or "all".
+   * Audio files get no episode parsing.
+   */
+  mediaClass?: "video" | "audio" | "all";
+  /** Convenience: "music" scans audio files, any other kind scans video files. */
+  kind?: MediaKind;
 }
 
 export interface DuplicateGroup {
@@ -130,6 +141,8 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
   let nonVideoFiles = 0;
   const ignoredDirNames: string[] = [];
 
+  const wanted = options?.mediaClass ?? (options?.kind === "music" ? "audio" : "video");
+
   const extraIgnore = new Set((options?.extraIgnoreDirs ?? []).map((d) => d.toLowerCase()));
 
   async function walk(currentDir: string): Promise<void> {
@@ -178,7 +191,11 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
       }
 
       const ext = extname(entry.name).toLowerCase();
-      if (!VIDEO_EXTENSIONS.has(ext)) {
+      const isVideoExt = VIDEO_EXTENSIONS.has(ext);
+      const isAudioExt = AUDIO_EXTENSIONS.has(ext);
+      const accept =
+        wanted === "all" ? isVideoExt || isAudioExt : wanted === "audio" ? isAudioExt : isVideoExt;
+      if (!accept) {
         nonVideoFiles++;
         continue;
       }
@@ -192,7 +209,8 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
 
       const stem = basename(entry.name, ext);
       const parentDirName = basename(currentDir);
-      const episode = parseEpisode(stem, parentDirName);
+      const audio = !isVideoExt;
+      const episode = audio ? null : parseEpisode(stem, parentDirName);
 
       files.push({
         path: fullPath,
@@ -200,6 +218,7 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
         sizeBytes: fileStat.size,
         mtimeMs: fileStat.mtimeMs,
         episode,
+        ...(audio ? { mediaClass: "audio" as const } : {}),
       });
     }
   }

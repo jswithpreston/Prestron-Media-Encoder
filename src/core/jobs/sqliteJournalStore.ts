@@ -279,6 +279,13 @@ class SqliteJournalStore implements JournalStore {
       .run(updates.status ?? null, updates.finishedAt ?? null, id);
   }
 
+  updateBatchOptions(batchId: string, optionsJson: string): boolean {
+    const info = this.db
+      .prepare(`UPDATE batches SET options_json = ? WHERE id = ? AND status = 'active'`)
+      .run(optionsJson, batchId);
+    return info.changes > 0;
+  }
+
   createJob(job: Omit<Job, "id">): Job {
     const id = randomUUID();
     this.db

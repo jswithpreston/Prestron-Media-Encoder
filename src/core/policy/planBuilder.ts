@@ -14,12 +14,15 @@ import type { ParsedEpisode } from "../scanner/episodeParser.js";
 import { buildOutputName, appendToStem } from "../naming/index.js";
 import { lookupCompressionRatio } from "../estimation/heuristics.js";
 import { type Profile, type ProfileName, PROFILES, PRESETS } from "./profiles.js";
+import type { MediaKind } from "../media/kind.js";
+import { KIND_PRESETS, AUDIO_RECIPES, type AudioRecipe } from "../media/presets.js";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-export type VideoAction = "encode" | "copy";
+/** "none" = audio-only output (no video stream is written). */
+export type VideoAction = "encode" | "copy" | "none";
 
 export interface PlanOptions {
   profileOverride?: ProfileName | undefined;
@@ -38,6 +41,27 @@ export interface PlanOptions {
    * 1-frame video track; use "drop" to omit it.
    */
   coverArt?: "copy" | "drop" | undefined;
+  /**
+   * Media kind picked by the user (see KIND_PRESETS). Selects the profile, CRF, preset and
+   * audio recipe; explicit profileOverride / crfOverride / presetOverride still win.
+   * "music" produces an audio-only output (also from a video source: audio is extracted).
+   */
+  kind?: MediaKind | undefined;
+  /** Audio recipe override (e.g. AUDIO_RECIPES.flac). Overrides the kind's audio recipe. */
+  audioOverride?: AudioRecipe | undefined;
+}
+
+/** Audio part of a plan: transcode recipe and, for audio-only outputs, the muxer/extension. */
+export interface AudioPlan {
+  /** ffmpeg encoder name (libopus, flac, aac, libmp3lame). */
+  codec: string;
+  bitrateKbps?: number | undefined;
+  /** Codec name ffprobe reports for the output (opus, flac, aac, mp3). */
+  outputCodec: string;
+  /** ffmpeg muxer for audio-only outputs (-f). Absent for video plans. */
+  muxer?: string | undefined;
+  /** Output extension without dot for audio-only outputs. */
+  ext?: string | undefined;
 }
 
 export interface EncodePlan {
@@ -68,6 +92,15 @@ export interface EncodePlan {
   expectedSubtitleCount?: number | undefined;
   /** Number of attachment streams (fonts etc.) the output is expected to contain. */
   expectedAttachmentCount?: number | undefined;
+  /** Media kind the plan was built for (journaled so resume restores it). */
+  kind?: MediaKind | undefined;
+  /** "audio" for audio-only outputs; absent or "video" otherwise. */
+  mediaClass?: "video" | "audio" | undefined;
+  /**
+   * Audio transcode recipe. Present for every audio-only plan and for video plans whose kind
+   * re-encodes audio; absent means audio streams are copied.
+   */
+  audio?: AudioPlan | undefined;
 }
 
 export type BrandingTag = "comment" | "encoding_tool";
@@ -208,6 +241,149 @@ export function disambiguateOutputs<T extends EncodePlan>(plans: T[]): T[] {
   return out;
 }
 
+const LOSSY_AUDIO = new Set([
+  "mp3",
+  "aac",
+  "opus",
+  "vorbis",
+  "wmav1",
+  "wmav2",
+  "wmapro",
+  "ac3",
+  "eac3",
+  "amr_nb",
+  "amr_wb",
+]);
+
+const AUDIO_OUTPUTS: Record<string, { outputCodec: string; muxer: string; ext: string }> = {
+  libopus: { outputCodec: "opus", muxer: "opus", ext: "opus" },
+  flac: { outputCodec: "flac", muxer: "flac", ext: "flac" },
+  aac: { outputCodec: "aac", muxer: "ipod", ext: "m4a" },
+  libmp3lame: { outputCodec: "mp3", muxer: "mp3", ext: "mp3" },
+};
+
+/** Build an AudioPlan for an audio-only output; copy/unknown recipes fall back to Opus. */
+export function resolveAudioOutput(
+  recipe: { codec: string; bitrateKbps?: number | undefined } | undefined,
+): {
+  plan: AudioPlan;
+  fellBack: boolean;
+} {
+  const out = recipe ? AUDIO_OUTPUTS[recipe.codec] : undefined;
+  if (!recipe || !out) {
+    const d = AUDIO_RECIPES.opus;
+    return {
+      plan: { codec: d.codec, bitrateKbps: d.bitrateKbps, outputCodec: "opus", muxer: "opus", ext: "opus" },
+      fellBack: recipe !== undefined,
+    };
+  }
+  return {
+    plan: {
+      codec: recipe.codec,
+      ...(recipe.bitrateKbps !== undefined ? { bitrateKbps: recipe.bitrateKbps } : {}),
+      ...out,
+    },
+    fellBack: false,
+  };
+}
+
+function buildAudioPlan(
+  mediaInfo: MediaInfo,
+  caps: FfmpegCapabilities,
+  options: PlanOptions | undefined,
+): EncodePlan {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+  const kind: MediaKind = options?.kind ?? "music";
+  const kp = KIND_PRESETS[kind];
+  const wanted =
+    options?.audioOverride ?? (kp.mediaClass === "audio" ? kp.audio : AUDIO_RECIPES.opus);
+  const { plan: audio, fellBack } = resolveAudioOutput(wanted);
+  if (fellBack) {
+    warnings.push(
+      `Audio recipe '${wanted?.codec ?? ""}' cannot start an audio-only output; using Opus.`,
+    );
+  }
+  if (kp.mediaClass !== "audio" && !options?.audioOverride) {
+    warnings.push(
+      `Source has no video; ${kp.label} needs video, so the audio is encoded as ${audio.outputCodec}.`,
+    );
+  }
+  if (mediaInfo.mediaClass !== "audio") {
+    reasons.push("Source has a video stream; extracting the audio track only.");
+  }
+  reasons.push(
+    `Audio output: ${audio.codec}${audio.bitrateKbps ? ` ${String(audio.bitrateKbps)} kbps` : ""} (.${audio.ext ?? ""})`,
+  );
+
+  const srcCodec = mediaInfo.audio[0]?.codec.toLowerCase() ?? "unknown";
+  const srcLossy = LOSSY_AUDIO.has(srcCodec);
+  if (srcLossy && audio.codec === "flac") {
+    warnings.push(
+      `Source audio is lossy (${srcCodec}); FLAC will not improve quality and the file will grow.`,
+    );
+  } else if (srcLossy && srcCodec === audio.outputCodec) {
+    warnings.push(
+      `Source audio is already ${srcCodec}; re-encoding lossy to lossy loses quality (consider skipping).`,
+    );
+  }
+  if (mediaInfo.audio.length > 1) {
+    warnings.push("Source has several audio streams; only the first is kept.");
+  }
+
+  const sourceHasCover = (mediaInfo.coverArt ?? []).length > 0;
+  // ffmpeg's Ogg/Opus muxer rejects attached-picture streams, so Opus outputs carry no cover.
+  const opusNoCover = audio.codec === "libopus";
+  const hasCover = options?.coverArt !== "drop" && sourceHasCover && !opusNoCover;
+  if (sourceHasCover && opusNoCover && options?.coverArt !== "drop") {
+    warnings.push(
+      "Opus output cannot embed cover art with ffmpeg; the cover is dropped (choose FLAC, AAC or MP3 to keep it).",
+    );
+  }
+  const copyVideoStreams: CopyVideoStream[] = hasCover
+    ? [{ index: (mediaInfo.coverArt ?? [])[0]?.index ?? 0, attachedPic: true }]
+    : [];
+
+  const srcTags = Object.keys(mediaInfo.tags).map((k) => k.toLowerCase());
+  const brandingSkipTags: BrandingTag[] = [];
+  if (srcTags.includes("comment")) brandingSkipTags.push("comment");
+  if (srcTags.includes("encoding_tool")) brandingSkipTags.push("encoding_tool");
+
+  const outputDir = join(dirname(mediaInfo.path), "Prestron-Encoded");
+  const outputName = buildOutputName({
+    mediaInfo,
+    episode: null,
+    template: options?.namingTemplate ?? kp.namingTemplate,
+    ext: audio.ext,
+    audio: true,
+  });
+  const outputFile = join(outputDir, outputName);
+  const partFile = `${outputFile}.part`;
+  assertInsideDir(outputDir, outputFile);
+  assertInsideDir(outputDir, partFile);
+
+  return {
+    sourceFile: mediaInfo.path,
+    outputFile,
+    partFile,
+    videoAction: "none",
+    profile: { ...PROFILES.conservative },
+    reasons,
+    warnings,
+    fpsModeFlag: caps.fpsModeFlag,
+    fpsModeValue: caps.fpsModeValue,
+    brandingEnabled: options?.brandingEnabled ?? true,
+    estimatedOutputDir: outputDir,
+    copyVideoStreams,
+    brandingSkipTags,
+    expectedSubtitleCount: 0,
+    expectedAttachmentCount: 0,
+    kind,
+    mediaClass: "audio",
+    audio,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Plan builder
 // ---------------------------------------------------------------------------
@@ -226,8 +402,16 @@ export function buildPlan(
   caps: FfmpegCapabilities,
   options?: PlanOptions,
 ): EncodePlan {
+  if (
+    mediaInfo.mediaClass === "audio" ||
+    (options?.kind !== undefined && KIND_PRESETS[options.kind].mediaClass === "audio")
+  ) {
+    return buildAudioPlan(mediaInfo, caps, options);
+  }
+
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const kindPreset = options?.kind ? KIND_PRESETS[options.kind] : undefined;
 
   // --- Resolve profile ---
   let profileName: Exclude<ProfileName, "auto">;
@@ -236,6 +420,9 @@ export function buildPlan(
   if (override && override !== "auto") {
     profileName = override;
     reasons.push(`Profile overridden by user: ${override}`);
+  } else if (kindPreset?.profileId && kindPreset.profileId in PROFILES) {
+    profileName = kindPreset.profileId as Exclude<ProfileName, "auto">;
+    reasons.push(`Media kind ${kindPreset.label} — using ${profileName} profile`);
   } else if (classification.confidence < 0.6 || classification.kind === "unknown") {
     profileName = "conservative";
     reasons.push(
@@ -255,6 +442,12 @@ export function buildPlan(
 
   // Clone the profile so overrides never mutate the global PROFILES object
   let profile: Profile = { ...PROFILES[profileName] };
+  if (kindPreset && !(override && override !== "auto")) {
+    if (kindPreset.crf !== undefined) profile = { ...profile, crf: kindPreset.crf };
+    if (kindPreset.preset !== undefined) {
+      profile = { ...profile, preset: kindPreset.preset as Profile["preset"] };
+    }
+  }
 
   if (options?.crfOverride !== undefined) {
     const crf = options.crfOverride;
@@ -416,12 +609,33 @@ export function buildPlan(
   const outputName = buildOutputName({
     mediaInfo,
     episode: options?.episode,
-    template: options?.namingTemplate,
+    template:
+      options?.namingTemplate ??
+      (options?.kind === "musicVideo" ? kindPreset?.namingTemplate : undefined),
   });
   const outputFile = join(outputDir, outputName);
   const partFile = `${outputFile}.part`;
   assertInsideDir(outputDir, outputFile);
   assertInsideDir(outputDir, partFile);
+
+  // Audio re-encode recipe (e.g. music videos asking for AAC); "copy"/absent keeps `-c:a copy`.
+  const wantedAudio = options?.audioOverride ?? kindPreset?.audio;
+  let audioPlan: AudioPlan | undefined;
+  if (wantedAudio && wantedAudio.codec !== "copy") {
+    const resolved = resolveAudioOutput(wantedAudio);
+    if (!resolved.fellBack) {
+      audioPlan = {
+        codec: resolved.plan.codec,
+        outputCodec: resolved.plan.outputCodec,
+        ...(resolved.plan.bitrateKbps !== undefined
+          ? { bitrateKbps: resolved.plan.bitrateKbps }
+          : {}),
+      };
+      reasons.push(
+        `Audio re-encoded to ${wantedAudio.codec}${wantedAudio.bitrateKbps ? ` ${String(wantedAudio.bitrateKbps)} kbps` : ""}`,
+      );
+    }
+  }
 
   return {
     sourceFile: mediaInfo.path,
@@ -443,5 +657,7 @@ export function buildPlan(
     expectedSubtitleCount: subPlan.actions.filter((a) => a.action !== "drop").length,
     // Fonts etc. stay attachments; copied cover art becomes an extra video track in Matroska.
     expectedAttachmentCount: mediaInfo.attachmentCount,
+    ...(options?.kind ? { kind: options.kind } : {}),
+    ...(audioPlan ? { audio: audioPlan } : {}),
   };
 }

@@ -11,6 +11,53 @@ import type { FfmpegCapabilities } from "./capabilities.js";
 
 const BRANDING = "Encoded by PrestonCash";
 
+const INPUT_PREFIX = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", "-n"];
+
+/** `-c:a <codec> [-b:a Nk] [codec-specific]` for a transcoded audio recipe. */
+function audioCodecArgs(a: NonNullable<EncodePlan["audio"]>): string[] {
+  const out = ["-c:a", a.codec];
+  if (a.codec === "flac") out.push("-compression_level", "8");
+  if (a.codec === "libopus") out.push("-vbr", "on");
+  if (a.bitrateKbps !== undefined && a.codec !== "flac") {
+    out.push("-b:a", `${String(a.bitrateKbps)}k`);
+  }
+  return out;
+}
+
+/**
+ * Audio-only output (music): first audio stream, optional cover art as an attached picture,
+ * tags mapped from the source, no video/subtitle/attachment streams.
+ *   ... -i <src> -map 0:a:0 [-map 0:<cover>] -map_metadata 0
+ *   -c:a <codec> [-b:a Nk] [-c:v:0 copy -disposition:v:0 attached_pic | -vn] -f <muxer> <partFile>
+ */
+function buildAudioArgs(plan: EncodePlan): string[] {
+  const args: string[] = [
+    ...INPUT_PREFIX,
+    "-protocol_whitelist",
+    "file",
+    "-i",
+    resolve(plan.sourceFile),
+    "-map",
+    "0:a:0",
+  ];
+  const cover = plan.copyVideoStreams?.[0];
+  if (cover) args.push("-map", `0:${String(cover.index)}`);
+  args.push("-map_metadata", "0", "-map_chapters", "-1");
+  args.push(...audioCodecArgs(plan.audio ?? { codec: "libopus", outputCodec: "opus" }));
+  if (cover) {
+    args.push("-c:v:0", "copy", "-disposition:v:0", "attached_pic");
+  } else {
+    args.push("-vn");
+  }
+  if (plan.brandingEnabled) {
+    const skip = new Set(plan.brandingSkipTags ?? []);
+    if (!skip.has("comment")) args.push("-metadata", `comment=${BRANDING}`);
+    if (!skip.has("encoding_tool")) args.push("-metadata", `encoding_tool=${BRANDING}`);
+  }
+  args.push("-f", plan.audio?.muxer ?? "opus", plan.partFile);
+  return args;
+}
+
 /**
  * Build the ffmpeg argument array for an encode plan.
  *
@@ -30,6 +77,7 @@ const BRANDING = "Encoded by PrestonCash";
  *   <partFile>
  */
 export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[] {
+  if (plan.mediaClass === "audio") return buildAudioArgs(plan);
   const args: string[] = [
     "-hide_banner",
     "-nostdin",
@@ -67,7 +115,8 @@ export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[]
   args.push("-map_chapters", "0", "-map_metadata", "0");
 
   // Non-video streams are copied untouched (subtitles converted per stream where needed).
-  args.push("-c:a", "copy");
+  if (plan.audio) args.push(...audioCodecArgs(plan.audio));
+  else args.push("-c:a", "copy");
   if (keptSubs) {
     keptSubs.forEach((sub, n) => {
       const codec = sub.action === "convert" ? (sub.outputCodec ?? "srt") : "copy";

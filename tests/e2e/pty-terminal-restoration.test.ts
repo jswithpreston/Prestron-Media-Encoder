@@ -19,11 +19,21 @@ import { mkdtemp, mkdir, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execa } from "execa";
 
-let pty: any = null;
+interface PtyModule {
+  spawn: (file: string, args: string[], options: Record<string, unknown>) => any;
+}
+
+let pty: PtyModule | null = null;
 try {
-  pty = (await import("node-pty")).default;
+  // Indirect specifier keeps tsc from resolving the (optional) module.
+  const modName = "node-pty";
+  const mod = (await import(/* @vite-ignore */ modName)) as { default?: PtyModule } & PtyModule;
+  pty = mod.default ?? mod;
 } catch {
   // node-pty not available in environments without native compilation tools
+}
+if (!pty && process.env["PRESTRON_REQUIRE_PTY"] === "1") {
+  throw new Error("PRESTRON_REQUIRE_PTY=1 but node-pty could not be loaded");
 }
 
 const BIN = `${process.cwd()}/dist/bin/prestron.js`;
@@ -36,6 +46,7 @@ interface PtySession {
 function createPtySession(args: string[]): PtySession {
   const outputChunks: string[] = [];
 
+  if (!pty) throw new Error("node-pty is not available");
   const ptyProcess = pty.spawn("node", [BIN, ...args], {
     name: "xterm-256color",
     cols: 100,

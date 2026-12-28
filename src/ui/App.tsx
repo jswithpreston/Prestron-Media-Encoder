@@ -18,7 +18,7 @@
  *   (c) Ctrl+C at idle prompt shows "Press Ctrl+C again to exit".
  */
 
-import React, { useState, useCallback, useEffect, useRef } from "react";
+import React, { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { Box, Text, Static, useApp, useInput } from "ink";
 import { basename, join, resolve } from "node:path";
 
@@ -33,7 +33,7 @@ import { verifyFolder, type VerifyEntry } from "../cli/verify.js";
 import { suggestCommand } from "./suggest.js";
 import { runSampleEncode } from "../core/ffmpeg/sampleRunner.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
-import { PROFILES, type ProfileName } from "../core/policy/profiles.js";
+import { PROFILES, PRESETS, type Preset, type ProfileName } from "../core/policy/profiles.js";
 
 import { useBatch, type BatchFile } from "./hooks/useBatch.js";
 import { useTerminalSize } from "./hooks/useTerminalSize.js";
@@ -45,6 +45,14 @@ import { SessionInput } from "./components/SessionInput.js";
 import { SlashPalette, ALL_COMMANDS, type SlashCommand } from "./components/SlashPalette.js";
 import { InlineEncodePanel } from "./components/InlineEncodePanel.js";
 import { InlineProfilePanel } from "./components/InlineProfilePanel.js";
+import { KindPanel, resolveKindChoice, type KindChoice } from "./components/KindPanel.js";
+import {
+  suggestKinds,
+  getKindPreset,
+  isMediaKind,
+  MEDIA_KINDS,
+  type MediaKind,
+} from "../cli/kinds.js";
 import { LiveProgressLine } from "./components/LiveProgressLine.js";
 import { ResultsTable, type FileResult } from "./components/ResultsTable.js";
 import { FilesScreen } from "./components/FilesScreen.js";
@@ -68,7 +76,7 @@ interface StaticItem {
   render: () => React.ReactElement;
 }
 
-type ActivePanel = "encode" | "profile" | "settings" | "files" | "info" | null;
+type ActivePanel = "encode" | "kind" | "profile" | "settings" | "files" | "info" | null;
 
 /** Map final batch files to results-table rows (from returned state, never a stale closure). */
 function toResults(files: BatchFile[]): FileResult[] {
@@ -99,7 +107,8 @@ export function App({
 
   const [rootDir, setRootDir] = useState(initialRootDir);
   const [ffmpegCaps, setFfmpegCaps] = useState<FfmpegCapabilities | null>(null);
-  const [currentProfile, setCurrentProfile] = useState<ProfileName>("series");
+  const [currentProfile, setCurrentProfile] = useState<ProfileName>("auto");
+  const [currentKind, setCurrentKind] = useState<MediaKind | null>(null);
   const [settings, setSettings] = useState<Settings>({
     ...DEFAULT_SETTINGS,
     mouseEnabled,
@@ -119,6 +128,7 @@ export function App({
   const idleTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const batchOptions = {
+    kind: currentKind,
     profile: currentProfile,
     crfOverride: settings.crfOverride ?? undefined,
     presetOverride: settings.presetOverride === "auto" ? undefined : settings.presetOverride,
@@ -147,6 +157,7 @@ export function App({
     if (quittingRef.current) return;
     quittingRef.current = true;
     calibrateCancelledRef.current = true;
+    calibrateAbortRef.current?.abort();
     void (async () => {
       try {
         await abort();
@@ -162,6 +173,7 @@ export function App({
   const calibrateBusyRef = useRef(false);
   const verifyBusyRef = useRef(false);
   const calibrateCancelledRef = useRef(false);
+  const calibrateAbortRef = useRef<AbortController | null>(null);
 
   // Push an item to <Static> scrollback
   const appendLog = useCallback((renderFn: () => React.ReactElement) => {
@@ -169,9 +181,11 @@ export function App({
     setStaticItems((prev) => [...prev, { id, render: renderFn }]);
   }, []);
 
-  // Mouse reporting lifecycle: off by default, enabled only when activePanel != null
+  // Mouse reporting lifecycle: App is the single owner of terminal mouse mode
+  // (useMouse only listens). Off by default; on while a panel or the palette is open.
   const mouseAllowed = mouseEnabled && settings.mouseEnabled;
-  const mouseActive = activePanel !== null && mouseAllowed;
+  // The palette renders only when no panel is open, so it counts as interactive too.
+  const mouseActive = (activePanel !== null || slashOpen) && mouseAllowed;
 
   useEffect(() => {
     if (mouseActive) {
@@ -225,6 +239,7 @@ export function App({
   useEffect(() => {
     if (batchState.phase === "ready" && !initialCardShownRef.current) {
       initialCardShownRef.current = true;
+      if (batchState.files.some((f) => f.mediaInfo !== null)) setActivePanel("kind");
       appendLog(() => (
         <StartupCard
           rootDir={rootDir}
@@ -333,6 +348,43 @@ export function App({
       }
     },
     [startScan, ffmpegCaps, currentProfile, applyProfile, appendLog],
+  );
+
+  const kindCandidates = useMemo(
+    () =>
+      suggestKinds(
+        batchState.files.map((f) => ({ path: f.path, mediaInfo: f.mediaInfo, episode: f.episode })),
+      ),
+    [batchState.files],
+  );
+
+  /** Apply the chosen kind preset to the profile/settings and re-plan. */
+  const handleKindConfirm = useCallback(
+    (choice: KindChoice) => {
+      const presetOverride = (PRESETS as readonly string[]).includes(choice.preset ?? "")
+        ? (choice.preset as Preset)
+        : "auto";
+      setCurrentKind(choice.kind);
+      setCurrentProfile(choice.profile);
+      setSettings((s) => ({ ...s, crfOverride: choice.crf, presetOverride }));
+      if (ffmpegCaps) {
+        applyProfile(choice.profile, ffmpegCaps, {
+          kind: choice.kind,
+          crfOverride: choice.crf ?? undefined,
+          presetOverride: presetOverride === "auto" ? undefined : presetOverride,
+        });
+      }
+      setActivePanel(null);
+      appendLog(() => (
+        <Box>
+          <Text color="green">
+            Kind: {getKindPreset(choice.kind).label}
+            {choice.crf !== null ? ` (CRF ${String(choice.crf)})` : ""}
+          </Text>
+        </Box>
+      ));
+    },
+    [ffmpegCaps, applyProfile, appendLog],
   );
 
   /** Run an encode and always surface the outcome (results table or the error). */
@@ -608,10 +660,13 @@ export function App({
 
           void (async () => {
             const store = openJournalStore();
+            const controller = new AbortController();
+            calibrateAbortRef.current = controller;
             try {
               const result = await runSampleEncode(media, plan, ffmpegCaps, store, {
                 ffmpegPath,
                 ffprobePath,
+                signal: controller.signal,
               });
               if (calibrateCancelledRef.current) return;
               const savedPct = Math.round((1 - result.measuredCompressionRatio) * 100);
@@ -663,6 +718,7 @@ export function App({
               ));
             } finally {
               calibrateBusyRef.current = false;
+              calibrateAbortRef.current = null;
               store.close();
             }
           })();
@@ -675,6 +731,10 @@ export function App({
 
         case "profile":
           setActivePanel("profile");
+          break;
+
+        case "kind":
+          setActivePanel("kind");
           break;
 
         case "resume": {
@@ -984,7 +1044,7 @@ export function App({
                   <Text bold color="yellow">
                     /profile [p]
                   </Text>
-                  - Select active quality profile (movie/series/anime/conservative)
+                  - Select active quality profile (auto/movie/series/anime/conservative)
                 </Text>
                 <Text>
                   <Text bold color="yellow">
@@ -1087,9 +1147,27 @@ export function App({
           return;
         }
 
+        if (rawCmd === "kind" || rawCmd === "type") {
+          if (arg && isMediaKind(arg)) {
+            handleKindConfirm({
+              ...resolveKindChoice(arg, []),
+            });
+          } else if (arg) {
+            appendLog(() => (
+              <Box flexDirection="column" marginY={1}>
+                <Text color="yellow">Unknown kind: "{arg}"</Text>
+                <Text dimColor>Valid kinds: {MEDIA_KINDS.join(", ")}</Text>
+              </Box>
+            ));
+          } else {
+            handleSlashCommand("kind");
+          }
+          return;
+        }
+
         if (rawCmd === "profile") {
           if (arg) {
-            if (arg in PROFILES) {
+            if (arg === "auto" || arg in PROFILES) {
               setCurrentProfile(arg as ProfileName);
               if (ffmpegCaps) {
                 applyProfile(arg as ProfileName, ffmpegCaps);
@@ -1103,7 +1181,7 @@ export function App({
               appendLog(() => (
                 <Box flexDirection="column" marginY={1}>
                   <Text color="yellow">Unknown profile: "{arg}"</Text>
-                  <Text dimColor>Valid profiles: series, movie, anime, conservative</Text>
+                  <Text dimColor>Valid profiles: auto, series, movie, anime, conservative</Text>
                 </Box>
               ));
             }
@@ -1312,6 +1390,15 @@ export function App({
           files={batchState.files}
           profile={currentProfile}
           onConfirm={handleEncodeConfirm}
+          onCancel={() => setActivePanel(null)}
+          mouseEnabled={mouseActive}
+        />
+      )}
+
+      {activePanel === "kind" && (
+        <KindPanel
+          candidates={kindCandidates}
+          onConfirm={handleKindConfirm}
           onCancel={() => setActivePanel(null)}
           mouseEnabled={mouseActive}
         />

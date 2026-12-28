@@ -153,3 +153,10 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 - **Terminal garbled after quit:** Run `reset` — this indicates `restoreTerminal()` did not run (see issue with `process.exit()` bypassing cleanup).
 - **Mouse events not detected:** Ensure terminal is not inside tmux without `set -g mouse on`; try `--no-mouse` to confirm keyboard path works.
 - **FFmpeg not found:** Ensure `ffmpeg` is in PATH or set `PRESTRON_FFMPEG` env var.
+
+## Strict test environment flags
+
+- `PRESTRON_REQUIRE_FFMPEG=1`: the integration suite fails instead of skipping when ffmpeg with
+  libx265 is unavailable (use in CI).
+- `PRESTRON_REQUIRE_PTY=1`: the pty e2e suite fails instead of skipping when node-pty cannot be
+  loaded.

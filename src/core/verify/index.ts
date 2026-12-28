@@ -7,7 +7,14 @@
  */
 
 import { stat } from "node:fs/promises";
-import { probeFile, ffInputGuardArgs, toAbsoluteInput, type ChapterInfo } from "../probe/index.js";
+import {
+  probeFile,
+  ffInputGuardArgs,
+  toAbsoluteInput,
+  type ChapterInfo,
+  type MediaInfo,
+} from "../probe/index.js";
+import type { EncodePlan } from "../policy/planBuilder.js";
 import type { ProcessRunner } from "../ffmpeg/capabilities.js";
 
 // ---------------------------------------------------------------------------
@@ -27,9 +34,9 @@ export interface VerifyOptions {
   sourceChapters?: ChapterInfo[] | undefined;
   /** Whether the source has HDR signaling. */
   sourceIsHdr: boolean;
-  /** Source video width. */
+  /** Source video width (unused for audio-only verification). */
   sourceWidth: number;
-  /** Source video height. */
+  /** Source video height (unused for audio-only verification). */
   sourceHeight: number;
   /** Source display rotation in degrees (ffmpeg autorotate may swap output dimensions). */
   sourceRotation?: number | undefined;
@@ -46,6 +53,70 @@ export interface VerifyOptions {
   decodeTimeoutMs?: number | undefined;
   /** Abort the verification (kills the decode process). */
   signal?: AbortSignal | undefined;
+  /**
+   * "audio" verifies an audio-only output: no video/resolution/HDR/subtitle/chapter checks;
+   * instead exactly `expectedAudioCount` audio stream(s), the expected codec and cover art.
+   */
+  mediaClass?: "video" | "audio" | undefined;
+  /** Audio-only: codec ffprobe must report for the output (opus, flac, aac, mp3). */
+  expectedAudioCodec?: string | undefined;
+  /** Audio-only: number of audio streams expected (default 1). */
+  expectedAudioCount?: number | undefined;
+  /** Audio-only: the output must carry an attached cover picture. */
+  expectCoverArt?: boolean | undefined;
+  /** Audio-only: source tags; a missing `title`/`artist` in the output is reported as a warning. */
+  sourceTags?: Record<string, string> | undefined;
+  /** Video plans: audio was re-encoded, so the per-stream codec comparison is skipped. */
+  audioTranscoded?: boolean | undefined;
+}
+
+/**
+ * Verify options derived from the source probe and the plan. Handles video and audio-only
+ * plans; shared by the encode runner and `verify`.
+ */
+export function buildVerifyOptions(
+  mediaInfo: MediaInfo,
+  plan?: Pick<
+    EncodePlan,
+    | "expectedSubtitleCount"
+    | "expectedAttachmentCount"
+    | "mediaClass"
+    | "audio"
+    | "copyVideoStreams"
+  >,
+): VerifyOptions {
+  if (plan?.mediaClass === "audio") {
+    return {
+      sourceDurationSecs: mediaInfo.durationSecs,
+      sourceAudioCount: 1,
+      sourceSubtitleCount: 0,
+      sourceChapterCount: 0,
+      sourceIsHdr: false,
+      sourceWidth: 0,
+      sourceHeight: 0,
+      sourceSizeBytes: mediaInfo.sizeBytes,
+      mediaClass: "audio",
+      expectedAudioCodec: plan.audio?.outputCodec,
+      expectedAudioCount: 1,
+      expectCoverArt: (plan.copyVideoStreams ?? []).length > 0,
+      sourceTags: mediaInfo.tags,
+    };
+  }
+  return {
+    sourceDurationSecs: mediaInfo.durationSecs,
+    sourceAudioCount: mediaInfo.audio.length,
+    sourceSubtitleCount: plan?.expectedSubtitleCount ?? mediaInfo.subtitles.length,
+    sourceChapterCount: mediaInfo.chapterCount,
+    sourceChapters: mediaInfo.chapters,
+    sourceIsHdr: mediaInfo.video.isHdr,
+    sourceWidth: mediaInfo.video.width,
+    sourceHeight: mediaInfo.video.height,
+    sourceRotation: mediaInfo.video.rotation,
+    sourceAttachmentCount: plan?.expectedAttachmentCount,
+    sourceAudio: mediaInfo.audio.map((a) => ({ codec: a.codec, language: a.language })),
+    sourceSizeBytes: mediaInfo.sizeBytes,
+    ...(plan?.audio ? { audioTranscoded: true } : {}),
+  };
 }
 
 export interface VerifyResult {
@@ -64,6 +135,81 @@ export function hasDecodeErrors(stderr: string): boolean {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .some((l) => l.length > 0 && DECODE_ERROR_RE.test(l));
+}
+
+/** Full decode pass: ffmpeg -f null must exit 0 with no real error lines. */
+async function decodesCleanly(
+  file: string,
+  runner: ProcessRunner,
+  opts: VerifyOptions,
+  srcDur: number,
+  ffmpegBinary: string,
+): Promise<boolean> {
+  const decodeTimeout =
+    opts.decodeTimeoutMs ?? Math.max(10 * 60_000, Math.round(srcDur * 4 * 1000));
+  try {
+    const r = await runner.run(
+      ffmpegBinary,
+      [
+        "-v",
+        "error",
+        "-nostdin",
+        ...ffInputGuardArgs(),
+        "-i",
+        toAbsoluteInput(file),
+        "-f",
+        "null",
+        "-",
+      ],
+      { timeoutMs: decodeTimeout, ...(opts.signal ? { signal: opts.signal } : {}) },
+    );
+    return r.exitCode === 0 && !hasDecodeErrors(r.stderr);
+  } catch {
+    return false;
+  }
+}
+
+/** Audio-only checks: audio stream(s), codec, cover art, duration, decode; tags are warnings. */
+async function verifyAudioOutput(
+  file: string,
+  runner: ProcessRunner,
+  opts: VerifyOptions,
+  outInfo: MediaInfo,
+  ffmpegBinary: string,
+): Promise<VerifyResult> {
+  if (outInfo.mediaClass !== "audio") return { ok: false, failedCheck: "unexpected-video-stream" };
+  if (outInfo.audio.length !== (opts.expectedAudioCount ?? 1)) {
+    return { ok: false, failedCheck: "audio-count-mismatch" };
+  }
+  if (opts.expectedAudioCodec && outInfo.audio[0]?.codec !== opts.expectedAudioCodec) {
+    return { ok: false, failedCheck: "audio-codec-mismatch" };
+  }
+  if (opts.expectCoverArt && (outInfo.coverArt ?? []).length === 0) {
+    return { ok: false, failedCheck: "cover-art-missing" };
+  }
+  const srcDur = opts.sourceDurationSecs;
+  if (srcDur > 0 && Math.abs(outInfo.durationSecs - srcDur) > Math.max(0.5, srcDur * 0.005)) {
+    return { ok: false, failedCheck: "duration-mismatch" };
+  }
+  if (!(await decodesCleanly(file, runner, opts, srcDur, ffmpegBinary))) {
+    return { ok: false, failedCheck: "decode-test-failed" };
+  }
+  const warnings: string[] = [];
+  const outKeys = new Set(Object.keys(outInfo.tags).map((k) => k.toLowerCase()));
+  for (const key of ["title", "artist", "album"]) {
+    const had = Object.keys(opts.sourceTags ?? {}).some((k) => k.toLowerCase() === key);
+    if (had && !outKeys.has(key)) warnings.push(`tag-missing:${key}`);
+  }
+  if (opts.sourceSizeBytes && opts.sourceSizeBytes > 0) {
+    try {
+      if ((await stat(file)).size >= opts.sourceSizeBytes) {
+        warnings.push("output-not-smaller-than-source");
+      }
+    } catch {
+      // existence already verified
+    }
+  }
+  return warnings.length > 0 ? { ok: true, warnings } : { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -114,6 +260,9 @@ export async function verifyOutput(
     return { ok: false, failedCheck: "ffprobe-failed" };
   }
 
+  if (opts.mediaClass === "audio")
+    return verifyAudioOutput(partFilePath, runner, opts, outInfo, ffmpegBinary);
+
   // --- Check 3: video stream present ---
   if (outInfo.video.codec === "unknown") {
     return { ok: false, failedCheck: "no-video-stream" };
@@ -137,7 +286,7 @@ export async function verifyOutput(
   }
 
   // --- Check 5b: per-stream audio codec/language (audio is always copied) ---
-  if (opts.sourceAudio) {
+  if (opts.sourceAudio && !opts.audioTranscoded) {
     for (let i = 0; i < opts.sourceAudio.length; i++) {
       const src = opts.sourceAudio[i];
       const out = outInfo.audio[i];
@@ -206,30 +355,7 @@ export async function verifyOutput(
   }
 
   // --- Check 10: decode test ---
-  const decodeTimeout =
-    opts.decodeTimeoutMs ?? Math.max(10 * 60_000, Math.round(srcDur * 4 * 1000));
-  let decodeResult: { stdout: string; stderr: string; exitCode: number };
-  try {
-    decodeResult = await runner.run(
-      ffmpegBinary,
-      [
-        "-v",
-        "error",
-        "-nostdin",
-        ...ffInputGuardArgs(),
-        "-i",
-        toAbsoluteInput(partFilePath),
-        "-f",
-        "null",
-        "-",
-      ],
-      { timeoutMs: decodeTimeout, ...(opts.signal ? { signal: opts.signal } : {}) },
-    );
-  } catch {
-    return { ok: false, failedCheck: "decode-test-failed" };
-  }
-
-  if (decodeResult.exitCode !== 0 || hasDecodeErrors(decodeResult.stderr)) {
+  if (!(await decodesCleanly(partFilePath, runner, opts, srcDur, ffmpegBinary))) {
     return { ok: false, failedCheck: "decode-test-failed" };
   }
 

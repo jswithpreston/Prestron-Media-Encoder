@@ -5,6 +5,7 @@
  */
 
 import { PROFILES, PRESETS, type ProfileName } from "../core/policy/profiles.js";
+import { MEDIA_KINDS, isMediaKind, type MediaKind } from "../core/media/kind.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
 
 export interface NormalizedOptions {
@@ -16,6 +17,8 @@ export interface NormalizedOptions {
   overwrite: boolean;
   namingTemplate: string | null;
   branding: boolean;
+  /** Chosen media kind (applies the kind preset); null = classifier decides. */
+  kind: MediaKind | null;
 }
 
 export const DEFAULT_OPTIONS: NormalizedOptions = {
@@ -26,10 +29,12 @@ export const DEFAULT_OPTIONS: NormalizedOptions = {
   overwrite: false,
   namingTemplate: null,
   branding: true,
+  kind: null,
 };
 
 export interface RawOptionFlags {
   profile?: string | undefined;
+  kind?: string | undefined;
   crf?: string | number | undefined;
   preset?: string | undefined;
   force?: boolean | undefined;
@@ -43,6 +48,12 @@ const PRESET_NAMES: readonly string[] = [...PRESETS];
 
 /** Validate raw CLI flags; throws ExitError(2) on invalid values. */
 export function validateFlags(raw: RawOptionFlags): void {
+  if (raw.kind !== undefined && !isMediaKind(raw.kind)) {
+    throw new ExitError(
+      EXIT_USAGE,
+      `Error: --kind must be one of ${MEDIA_KINDS.join(", ")}, got "${raw.kind}".`,
+    );
+  }
   if (raw.crf !== undefined) {
     const crf = Number(raw.crf);
     if (!Number.isInteger(crf) || crf < 0 || crf > 51) {
@@ -82,6 +93,7 @@ export function normalizeOptions(
     overwrite: raw.overwrite ?? base.overwrite,
     namingTemplate: raw.namingTemplate ?? base.namingTemplate,
     branding: raw.branding ?? base.branding,
+    kind: raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind,
   };
 }
 
@@ -120,6 +132,7 @@ export function parseStoredOptions(json: string | undefined): NormalizedOptions 
     overwrite: o["overwrite"] === true,
     namingTemplate: str(o["namingTemplate"]),
     branding: (o["branding"] ?? o["brandingEnabled"]) !== false,
+    kind: typeof o["kind"] === "string" && isMediaKind(o["kind"]) ? o["kind"] : null,
   };
 }
 

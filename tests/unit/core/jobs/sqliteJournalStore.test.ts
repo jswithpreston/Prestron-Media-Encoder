@@ -104,6 +104,19 @@ describe("sqliteJournalStore — batch operations", () => {
     expect(batch.status).toBe("active");
   });
 
+  it("updateBatchOptions rewrites options_json only for active batches", () => {
+    const s = makeStore();
+    const batch = makeBatch(s);
+    expect(s.updateBatchOptions(batch.id, '{"crf":20}')).toBe(true);
+    expect(s.getBatch(batch.id)?.optionsJson).toBe('{"crf":20}');
+
+    s.updateBatch(batch.id, { status: "done", finishedAt: Date.now() });
+    expect(s.updateBatchOptions(batch.id, '{"crf":99}')).toBe(false);
+    expect(s.getBatch(batch.id)?.optionsJson).toBe('{"crf":20}');
+
+    expect(s.updateBatchOptions("missing", "{}")).toBe(false);
+  });
+
   it("getBatch round-trip returns the same data", () => {
     const s = makeStore();
     const created = makeBatch(s);

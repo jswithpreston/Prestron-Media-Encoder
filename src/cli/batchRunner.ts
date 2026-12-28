@@ -30,6 +30,7 @@ import type { ProcessRunner, FfmpegCapabilities } from "../core/ffmpeg/capabilit
 import type { EncodeProgress } from "../core/ffmpeg/progressParser.js";
 import { registerCleanup, unregisterCleanup } from "../platform/signals.js";
 import { promoteFile } from "./promote.js";
+import { applyKindToOptions } from "./kinds.js";
 import { serializeOptions, type NormalizedOptions } from "./batchOptions.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
 
@@ -57,13 +58,14 @@ export function buildFilePlan(
     parsedEpisode: scanned.episode,
     mediaInfo,
   });
+  const eff = applyKindToOptions(opts);
   return buildPlan(mediaInfo, classification, caps, {
-    ...(opts.profile !== "auto" ? { profileOverride: opts.profile } : {}),
-    ...(opts.crf !== null ? { crfOverride: opts.crf } : {}),
-    ...(opts.preset !== null ? { presetOverride: opts.preset } : {}),
-    ...(opts.force ? { force: true } : {}),
-    ...(opts.namingTemplate !== null ? { namingTemplate: opts.namingTemplate } : {}),
-    brandingEnabled: opts.branding,
+    ...(eff.profile !== "auto" ? { profileOverride: eff.profile } : {}),
+    ...(eff.crf !== null ? { crfOverride: eff.crf } : {}),
+    ...(eff.preset !== null ? { presetOverride: eff.preset } : {}),
+    ...(eff.force ? { force: true } : {}),
+    ...(eff.namingTemplate !== null ? { namingTemplate: eff.namingTemplate } : {}),
+    brandingEnabled: eff.branding,
     dryRun,
     episode: scanned.episode,
   });
@@ -167,6 +169,20 @@ export async function openBatchSession(o: OpenSessionOptions): Promise<BatchSess
     release();
     throw err;
   }
+}
+
+/**
+ * Write resolved options back to an existing batch so later resumes reuse
+ * explicit overrides. Only active batches are updated; returns false otherwise.
+ */
+export function persistBatchOptions(
+  store: JournalStore,
+  batch: Batch,
+  options: NormalizedOptions,
+): boolean {
+  const json = serializeOptions(options);
+  if (batch.optionsJson === json) return true;
+  return store.updateBatchOptions(batch.id, json);
 }
 
 /** Latest batch for a root: the active one, else the batch of its newest job. */

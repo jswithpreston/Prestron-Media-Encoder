@@ -15,6 +15,8 @@ export interface KindPreset {
   readonly preset?: string;
   /** Audio codec/bitrate recipe for audio kinds (e.g. libopus 160k, flac). */
   readonly audio?: { codec: string; bitrateKbps?: number };
+  /** "audio" presets produce audio-only outputs (no video stream). Absent = "video". */
+  readonly mediaClass?: "video" | "audio";
   readonly namingTemplate: string;
   /** Short human tips shown as suggestion options in the picker. */
   readonly suggestions: readonly string[];

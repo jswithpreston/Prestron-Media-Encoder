@@ -16,6 +16,10 @@ export interface NamingContext {
   mediaInfo: MediaInfo;
   episode?: ParsedEpisode | null | undefined;
   template?: string | undefined;
+  /** Output extension without the dot. Default "mkv". Audio plans pass opus/flac/m4a/mp3. */
+  ext?: string | undefined;
+  /** Force audio defaults (artist/title template) even when the source has a video stream. */
+  audio?: boolean | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -23,6 +27,7 @@ export interface NamingContext {
 // ---------------------------------------------------------------------------
 
 const SERIES_TEMPLATE = "{title} - S{season:02}E{episode:02} [{height}p].{ext}";
+const AUDIO_TEMPLATE = "{artist} - {title}.{ext}";
 const MOVIE_TEMPLATE = "{title} ({year}) [{height}p] [{video_codec}].{ext}";
 
 // ---------------------------------------------------------------------------
@@ -111,6 +116,13 @@ function pad(n: number, width: number): string {
 }
 
 /** Extract a 4-digit year from MediaInfo tags. */
+function tagValue(mediaInfo: MediaInfo, key: string): string {
+  for (const [k, v] of Object.entries(mediaInfo.tags)) {
+    if (k.toLowerCase() === key && v.trim()) return v;
+  }
+  return "";
+}
+
 function extractYear(mediaInfo: MediaInfo): string {
   const tagYear =
     mediaInfo.tags["year"] ??
@@ -140,7 +152,8 @@ function extractYear(mediaInfo: MediaInfo): string {
  *   {height}      — video height in pixels
  *   {width}       — video width in pixels
  *   {video_codec} — source video codec name
- *   {ext}         — always "mkv"
+ *   {artist} {album} {track} {disc} — audio tags (empty when absent)
+ *   {ext}         — output extension ("mkv" unless ctx.ext is set)
  */
 function applyTemplate(template: string, tokens: Record<string, string>): string {
   return template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
@@ -179,6 +192,8 @@ export function buildOutputName(ctx: NamingContext): string {
   const { video } = mediaInfo;
 
   const hasEpisode = episode != null && episode.season > 0 && episode.episode > 0;
+  const ext = (ctx.ext ?? "mkv").replace(/^\./, "") || "mkv";
+  const isAudio = mediaInfo.mediaClass === "audio" || ctx.audio === true;
 
   // Determine title: prefer episode show name, then format tags
   let rawTitle = "";
@@ -198,7 +213,10 @@ export function buildOutputName(ctx: NamingContext): string {
     const pathParts = mediaInfo.path.split(/[/\\]/);
     const filename = pathParts[pathParts.length - 1] ?? "";
     // Strip all known video extensions
-    rawTitle = filename.replace(/\.(mkv|mp4|m4v|avi|mov|ts|webm|wmv)$/i, "");
+    rawTitle = filename.replace(
+      /\.(mkv|mp4|m4v|avi|mov|ts|webm|wmv|mp3|flac|m4a|aac|ogg|oga|opus|wav|wma|aiff?|alac|ape|wv)$/i,
+      "",
+    );
   }
 
   const fallbackStem = (() => {
@@ -216,18 +234,23 @@ export function buildOutputName(ctx: NamingContext): string {
     height: String(video.height),
     width: String(video.width),
     video_codec: video.codec,
-    ext: "mkv",
+    artist: tagValue(mediaInfo, "artist") || tagValue(mediaInfo, "album_artist"),
+    album: tagValue(mediaInfo, "album"),
+    track: tagValue(mediaInfo, "track").split("/")[0] ?? "",
+    disc: tagValue(mediaInfo, "disc").split("/")[0] ?? "",
+    ext,
   };
 
-  const template = ctx.template ?? (hasEpisode ? SERIES_TEMPLATE : MOVIE_TEMPLATE);
+  const template =
+    ctx.template ?? (isAudio ? AUDIO_TEMPLATE : hasEpisode ? SERIES_TEMPLATE : MOVIE_TEMPLATE);
   let rawName = applyTemplate(template, tokens);
   rawName = rawName.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, "");
-  // Always produce a ".mkv" file: strip any extension the template added, then re-append.
-  rawName = rawName.replace(/\.mkv$/i, "");
+  // Always produce a file with the output extension: strip any the template added, re-append.
+  rawName = rawName.replace(new RegExp(`\\.${ext.replace(/[^A-Za-z0-9]/g, "")}$`, "i"), "");
   let stem = sanitizeStem(rawName);
-  stem = truncateUtf8(stem, MAX_FILENAME_BYTES - 4).replace(/[-.\s]+$/g, "");
+  stem = truncateUtf8(stem, MAX_FILENAME_BYTES - ext.length - 1).replace(/[-.\s]+$/g, "");
   if (!stem || stem === "." || stem === "..") {
-    stem = truncateUtf8(fallbackStem, MAX_FILENAME_BYTES - 4) || "Untitled";
+    stem = truncateUtf8(fallbackStem, MAX_FILENAME_BYTES - ext.length - 1) || "Untitled";
   }
-  return `${stem}.mkv`;
+  return `${stem}.${ext}`;
 }

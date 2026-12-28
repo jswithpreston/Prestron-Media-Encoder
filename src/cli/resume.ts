@@ -134,7 +134,7 @@ export function makeResumeCommand(): Command {
           if (info.storedOptions) {
             const so = info.storedOptions;
             console.log(
-              `Stored options: profile=${so.profile} crf=${so.crf === null ? "auto" : String(so.crf)} ` +
+              `Stored options: kind=${so.kind ?? "auto"} profile=${so.profile} crf=${so.crf === null ? "auto" : String(so.crf)} ` +
                 `preset=${so.preset ?? "auto"} force=${String(so.force)} overwrite=${String(so.overwrite)}`,
             );
           }

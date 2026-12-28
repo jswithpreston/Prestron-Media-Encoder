@@ -32,9 +32,7 @@ export function StatusBar({
 
       <Text dimColor> │ </Text>
       <Text dimColor>Mouse: </Text>
-      <Text color={mouseActive ? "green" : "gray"}>
-        {mouseActive ? "on" : "off"}
-      </Text>
+      <Text color={mouseActive ? "green" : "gray"}>{mouseActive ? "on" : "off"}</Text>
 
       <Text dimColor> │ </Text>
       <Text dimColor>Type </Text>
