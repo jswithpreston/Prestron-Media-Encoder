@@ -29,33 +29,76 @@ const MOVIE_TEMPLATE = "{title} ({year}) [{height}p] [{video_codec}].{ext}";
 // Filesystem-safe character handling
 // ---------------------------------------------------------------------------
 
+/** Maximum UTF-8 bytes for a full output file name (leaves room for ".part"). */
+export const MAX_FILENAME_BYTES = 200;
+
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/** Truncate a string to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+export function truncateUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const n = Buffer.byteLength(ch, "utf8");
+    if (bytes + n > maxBytes) break;
+    out += ch;
+    bytes += n;
+  }
+  return out;
+}
+
 /**
- * Strip characters that are invalid on Windows, macOS, or Linux filesystems.
- * Replaces each bad character with '-', collapses whitespace, trims, and
- * enforces a maximum of 200 UTF-8 bytes.
+ * Sanitize a name *stem* (no extension): strips control chars/NUL and characters
+ * invalid on Windows/macOS/Linux, collapses whitespace, trims leading/trailing
+ * dashes, spaces and dots, and neutralises Windows reserved device names.
+ * Does not truncate. May return "" — callers must supply a fallback.
  */
-export function sanitizeFilename(name: string): string {
-  // Strip chars invalid on all common filesystems: / \ : * ? " < > |
-  let safe = name.replace(/[/\\:*?"<>|]/g, "-");
-  // Collapse multiple spaces/dashes introduced by replacements
+export function sanitizeStem(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  let safe = name.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  safe = safe.replace(/[/\\:*?"<>|]/g, "-");
   safe = safe.replace(/\s{2,}/g, " ").replace(/-{2,}/g, "-");
   safe = safe
     .trim()
     .replace(/^[-\s]+|[-\s]+$/g, "")
+    // trailing dots/spaces are illegal on Windows; leading dots hide files / form '..'
+    .replace(/^[.\s]+|[.\s]+$/g, "")
     .trim();
-
-  // Enforce 200 UTF-8 byte limit (slice on Buffer to avoid splitting multi-byte chars)
-  const buf = Buffer.from(safe, "utf8");
-  if (buf.byteLength > 200) {
-    // Slice to 200 bytes, then decode — may strip a trailing partial char
-    safe = buf
-      .subarray(0, 200)
-      .toString("utf8")
-      .replace(/\ufffd$/, "")
-      .trim();
+  if (WINDOWS_RESERVED.test(safe.split(".")[0] ?? "")) {
+    safe = `_${safe}`;
   }
-
   return safe;
+}
+
+/**
+ * Strip characters that are invalid on Windows, macOS, or Linux filesystems.
+ *
+ * Replaces each bad character with '-', strips control characters/NUL, collapses
+ * whitespace, trims, and enforces a maximum of 200 UTF-8 bytes. When the name ends
+ * in a short extension (".mkv") the *stem* is truncated and the extension is kept.
+ * Reserved names, empty results and "."/".." are replaced by a safe fallback only
+ * by buildOutputName — this function may return "".
+ */
+export function sanitizeFilename(name: string, maxBytes = MAX_FILENAME_BYTES): string {
+  const extMatch = /(\.[A-Za-z0-9]{1,5})$/.exec(name);
+  const ext = extMatch?.[1] ?? "";
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  let safeStem = sanitizeStem(stem);
+  safeStem = truncateUtf8(safeStem, maxBytes - Buffer.byteLength(ext, "utf8")).trim();
+  safeStem = safeStem.replace(/[-.\s]+$/g, "");
+  if (!safeStem) return ext ? sanitizeStem(name) : "";
+  return safeStem + ext;
+}
+
+/** Append a suffix to a file name's stem, keeping the extension and the byte limit. */
+export function appendToStem(fileName: string, suffix: string): string {
+  const m = /(\.[A-Za-z0-9]{1,5})$/.exec(fileName);
+  const ext = m?.[1] ?? "";
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+  const room = MAX_FILENAME_BYTES - Buffer.byteLength(ext + suffix, "utf8");
+  return truncateUtf8(stem, room).trimEnd() + suffix + ext;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +121,10 @@ function extractYear(mediaInfo: MediaInfo): string {
     const m = /(\d{4})/.exec(tagYear);
     if (m?.[1]) return m[1];
   }
-  return "";
+  // Fall back to "Title (2019)" in the source filename
+  const base = mediaInfo.path.split(/[/\\]/).pop() ?? "";
+  const fm = /\(((?:19|20)\d{2})\)/.exec(base);
+  return fm?.[1] ?? "";
 }
 
 /**
@@ -155,7 +201,12 @@ export function buildOutputName(ctx: NamingContext): string {
     rawTitle = filename.replace(/\.(mkv|mp4|m4v|avi|mov|ts|webm|wmv)$/i, "");
   }
 
-  const title = sanitizeFilename(rawTitle);
+  const fallbackStem = (() => {
+    const filename = mediaInfo.path.split(/[/\\]/).pop() ?? "";
+    return sanitizeStem(filename.replace(/\.[A-Za-z0-9]{1,5}$/, ""));
+  })();
+
+  const title = sanitizeStem(rawTitle) || fallbackStem;
 
   const tokens: Record<string, string> = {
     title,
@@ -171,5 +222,12 @@ export function buildOutputName(ctx: NamingContext): string {
   const template = ctx.template ?? (hasEpisode ? SERIES_TEMPLATE : MOVIE_TEMPLATE);
   let rawName = applyTemplate(template, tokens);
   rawName = rawName.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, "");
-  return sanitizeFilename(rawName);
+  // Always produce a ".mkv" file: strip any extension the template added, then re-append.
+  rawName = rawName.replace(/\.mkv$/i, "");
+  let stem = sanitizeStem(rawName);
+  stem = truncateUtf8(stem, MAX_FILENAME_BYTES - 4).replace(/[-.\s]+$/g, "");
+  if (!stem || stem === "." || stem === "..") {
+    stem = truncateUtf8(fallbackStem, MAX_FILENAME_BYTES - 4) || "Untitled";
+  }
+  return `${stem}.mkv`;
 }

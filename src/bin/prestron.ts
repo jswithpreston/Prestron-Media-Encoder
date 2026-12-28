@@ -12,29 +12,13 @@ suppressSqliteExperimentalWarning();
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
-import { Command } from "commander";
-import { execa } from "execa";
+import { dirname, join } from "node:path";
+import { CommanderError } from "commander";
 
-import { registerSignalHandlers, registerCleanup } from "../platform/signals.js";
-import { detectCapabilities as detectTerminal } from "../platform/capabilities.js";
-import {
-  detectCapabilities as detectFfmpeg,
-  FfmpegNotFoundError,
-  FfmpegVersionError,
-  FfmpegMissingLibx265Error,
-  EXIT_CODE_FFMPEG,
-  type ProcessRunner,
-} from "../core/ffmpeg/capabilities.js";
-import {
-  makeScanCommand,
-  makeAnalyzeCommand,
-  makeEncodeCommand,
-  makeResumeCommand,
-  makeReportCommand,
-  makeProfilesCommand,
-} from "../cli/index.js";
-import { renderApp } from "../ui/index.js";
+import { registerSignalHandlers } from "../platform/signals.js";
+import { ExitError } from "../cli/index.js";
+import { EXIT_USAGE } from "../cli/errors.js";
+import { buildProgram } from "./program.js";
 
 registerSignalHandlers();
 
@@ -52,98 +36,25 @@ async function getVersion(): Promise<string> {
   }
 }
 
-const execaRunner: ProcessRunner = {
-  async run(binary, args) {
-    const result = await execa(binary, args, { reject: false });
-    if (result.exitCode === undefined) {
-      throw Object.assign(new Error(`${binary}: command not found`), { code: "ENOENT" });
-    }
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
-  },
-};
-
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
   const version = await getVersion();
-
-  // Handle --version / -v before anything else
-  if (args.includes("--version") || args.includes("-v")) {
-    console.log(`prestron-media-encoder v${version}`);
-    process.exit(0);
-  }
-
-  // Resolve ffmpeg binary (env var or flag)
-  const ffmpegFlagIdx = args.indexOf("--ffmpeg-path");
-  const ffmpegPath =
-    process.env["PRESTRON_FFMPEG"] ??
-    (ffmpegFlagIdx !== -1 ? args[ffmpegFlagIdx + 1] : undefined) ??
-    "ffmpeg";
-
-  const ffprobeFlagIdx = args.indexOf("--ffprobe-path");
-  const ffprobePath =
-    process.env["PRESTRON_FFPROBE"] ??
-    (ffprobeFlagIdx !== -1 ? args[ffprobeFlagIdx + 1] : undefined) ??
-    "ffprobe";
-
-  // Determine whether we're running a sub-command or interactive mode
-  const subCommands = ["scan", "analyze", "encode", "verify", "resume", "report", "profiles"];
-  const hasSubCommand = args.some((a) => subCommands.includes(a));
-  const terminal = detectTerminal();
-
-  if (
-    !hasSubCommand &&
-    terminal.isStdoutTty &&
-    !args.includes("--yes") &&
-    !args.includes("--json")
-  ) {
-    // Interactive mode — check FFmpeg first
-    try {
-      await detectFfmpeg(execaRunner, ffmpegPath);
-    } catch (err) {
-      if (
-        err instanceof FfmpegNotFoundError ||
-        err instanceof FfmpegVersionError ||
-        err instanceof FfmpegMissingLibx265Error
-      ) {
-        console.error(err.message);
-        process.exit(EXIT_CODE_FFMPEG);
-      }
-      throw err;
+  const program = buildProgram(version, getVersion);
+  try {
+    await program.parseAsync(process.argv);
+  } catch (err) {
+    if (err instanceof CommanderError) {
+      // Help / version exit 0; every other commander failure is a usage error.
+      process.exit(err.exitCode === 0 ? 0 : EXIT_USAGE);
     }
-
-    // Find the optional path positional argument (first non-flag arg)
-    const pathArg = args.find((a) => !a.startsWith("-")) ?? ".";
-
-    // Launch interactive Ink app
-    const cleanup = renderApp({
-      rootDir: resolve(pathArg),
-      version,
-      mouseEnabled: !args.includes("--no-mouse"),
-      ffmpegPath,
-      ffprobePath,
-    });
-
-    // Register cleanup so terminal is always restored on signal/crash
-    registerCleanup(cleanup);
-    return;
+    throw err;
   }
-
-  // Non-interactive / sub-command mode — wire up commander
-  const program = new Command("prestron")
-    .version(version)
-    .description("Batch-encode movies, TV series and anime to HEVC using FFmpeg")
-    .addCommand(makeScanCommand())
-    .addCommand(makeAnalyzeCommand())
-    .addCommand(makeEncodeCommand())
-    .addCommand(makeResumeCommand())
-    .addCommand(makeReportCommand())
-    .addCommand(makeProfilesCommand());
-
-  // Parse — commander handles --help automatically
-  await program.parseAsync(process.argv);
 }
 
 main().catch((err: unknown) => {
+  if (err instanceof ExitError) {
+    if (err.message) console.error(err.message);
+    process.exit(err.exitCode);
+  }
   const msg = err instanceof Error ? err.message : String(err);
   console.error("[prestron] Fatal:", msg);
   process.exit(1);

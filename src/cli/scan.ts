@@ -57,6 +57,12 @@ export function makeScanCommand(): Command {
           `Ignored: ${String(result.ignoredCount)} ${result.ignoredCount === 1 ? "directory" : "directories"} (Prestron-Encoded, samples, etc.)`,
         );
       }
+      const sk = result.skipped;
+      if (sk && (sk.nonVideoFiles > 0 || sk.unreadableDirs > 0 || sk.appleDouble > 0)) {
+        console.log(
+          `Skipped: ${String(sk.nonVideoFiles)} non-video file(s), ${String(sk.appleDouble)} AppleDouble, ${String(sk.unreadableDirs)} unreadable dir(s)`,
+        );
+      }
       if (result.symlinkCount > 0) {
         console.log(`Symlinks skipped: ${String(result.symlinkCount)}`);
       }

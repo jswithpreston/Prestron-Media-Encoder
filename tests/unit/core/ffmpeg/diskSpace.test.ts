@@ -21,3 +21,23 @@ describe("checkDiskSpace", () => {
     expect(result.message).toContain("Insufficient disk space");
   });
 });
+
+describe("checkDiskSpace — no side effects (CORE-M11)", () => {
+  it("does not create the output directory and uses the nearest existing ancestor", async () => {
+    const { existsSync } = await import("node:fs");
+    const missing = join(tmpdir(), `prestron-ds-${String(Date.now())}`, "a", "Prestron-Encoded");
+    const result = await checkDiskSpace(missing, 1_000);
+    expect(result.available).toBe(true);
+    expect(result.freeBytes).toBeGreaterThan(0);
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  it("sizes the requirement from the estimate when provided", async () => {
+    const result = await checkDiskSpace(tmpdir(), 10_000, 4_000);
+    expect(result.requiredBytes).toBe(4_400);
+  });
+
+  it("does not throw for an unwritable parent path", async () => {
+    await expect(checkDiskSpace("/proc/nonexistent/x/y", 1_000)).resolves.toBeDefined();
+  });
+});

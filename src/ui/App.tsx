@@ -19,30 +19,30 @@
  */
 
 import React, { useState, useCallback, useEffect, useRef } from "react";
-import { Box, Text, Static, useApp } from "ink";
-import { execa } from "execa";
+import { Box, Text, Static, useApp, useInput } from "ink";
 import { basename, join, resolve } from "node:path";
-import { readdir, stat } from "node:fs/promises";
 
 import { restoreTerminal, enableMouse, disableMouse } from "../platform/terminal.js";
 import { detectCapabilities as detectTerminal } from "../platform/capabilities.js";
 import {
   detectCapabilities as detectFfmpeg,
   type FfmpegCapabilities,
-  type ProcessRunner,
 } from "../core/ffmpeg/capabilities.js";
+import { shortExecaRunner } from "../platform/execaRunner.js";
+import { verifyFolder, type VerifyEntry } from "../cli/verify.js";
+import { suggestCommand } from "./suggest.js";
 import { runSampleEncode } from "../core/ffmpeg/sampleRunner.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
 import { PROFILES, type ProfileName } from "../core/policy/profiles.js";
 
-import { useBatch } from "./hooks/useBatch.js";
+import { useBatch, type BatchFile } from "./hooks/useBatch.js";
 import { useTerminalSize } from "./hooks/useTerminalSize.js";
 
 import { Banner, CompactHeader } from "./components/Banner.js";
 import { StartupCard } from "./components/StartupCard.js";
 import { StatusBar } from "./components/StatusBar.js";
 import { SessionInput } from "./components/SessionInput.js";
-import { SlashPalette, type SlashCommand } from "./components/SlashPalette.js";
+import { SlashPalette, ALL_COMMANDS, type SlashCommand } from "./components/SlashPalette.js";
 import { InlineEncodePanel } from "./components/InlineEncodePanel.js";
 import { InlineProfilePanel } from "./components/InlineProfilePanel.js";
 import { LiveProgressLine } from "./components/LiveProgressLine.js";
@@ -70,15 +70,17 @@ interface StaticItem {
 
 type ActivePanel = "encode" | "profile" | "settings" | "files" | "info" | null;
 
-const execaRunner: ProcessRunner = {
-  async run(binary, args) {
-    const result = await execa(binary, args, { reject: false });
-    if (result.exitCode === undefined) {
-      throw Object.assign(new Error(`${binary}: command not found`), { code: "ENOENT" });
-    }
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
-  },
-};
+/** Map final batch files to results-table rows (from returned state, never a stale closure). */
+function toResults(files: BatchFile[]): FileResult[] {
+  return files.map((f) => ({
+    sourcePath: f.path,
+    outputPath: f.plan?.outputFile ?? "",
+    sourceSizeBytes: f.sourceSizeBytes,
+    outputSizeBytes: f.outputSizeBytes,
+    state: f.phase === "done" ? "done" : f.phase === "failed" ? "failed" : "skipped",
+    error: f.error ?? undefined,
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // App Component
@@ -135,12 +137,31 @@ export function App({
   } = useBatch(batchOptions);
 
   const isEncoding = batchState.phase === "encoding";
+  const isEncodingRef = useRef(isEncoding);
+  isEncodingRef.current = isEncoding;
 
-  // Clean exit helper
+  // Clean exit helper: abort any running encode and WAIT for ffmpeg + journal
+  // to settle before tearing down the UI.
+  const quittingRef = useRef(false);
   const quit = useCallback(() => {
-    restoreTerminal();
-    exit();
-  }, [exit]);
+    if (quittingRef.current) return;
+    quittingRef.current = true;
+    calibrateCancelledRef.current = true;
+    void (async () => {
+      try {
+        await abort();
+      } finally {
+        restoreTerminal();
+        exit();
+      }
+    })();
+  }, [exit, abort]);
+
+  // In-flight guards for long-running slash commands.
+  const scanBusyRef = useRef(false);
+  const calibrateBusyRef = useRef(false);
+  const verifyBusyRef = useRef(false);
+  const calibrateCancelledRef = useRef(false);
 
   // Push an item to <Static> scrollback
   const appendLog = useCallback((renderFn: () => React.ReactElement) => {
@@ -180,7 +201,7 @@ export function App({
 
   // 2. FFmpeg detection & initial folder scan
   useEffect(() => {
-    void detectFfmpeg(execaRunner, ffmpegPath)
+    void detectFfmpeg(shortExecaRunner, ffmpegPath)
       .then((caps) => {
         setFfmpegCaps(caps);
         return startScan(rootDir).then(() => caps);
@@ -214,13 +235,23 @@ export function App({
         />
       ));
     }
-  }, [batchState.phase, batchState.files, batchState.recoveryMessages, ffmpegCaps, rootDir, appendLog]);
+  }, [
+    batchState.phase,
+    batchState.files,
+    batchState.recoveryMessages,
+    ffmpegCaps,
+    rootDir,
+    appendLog,
+  ]);
 
   // Log completed jobs to <Static> as they finish during encoding
   const loggedDoneFilesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     for (const f of batchState.files) {
-      if ((f.phase === "done" || f.phase === "failed" || f.phase === "skipped") && !loggedDoneFilesRef.current.has(f.path)) {
+      if (
+        (f.phase === "done" || f.phase === "failed" || f.phase === "skipped") &&
+        !loggedDoneFilesRef.current.has(f.path)
+      ) {
         loggedDoneFilesRef.current.add(f.path);
         const file = f;
         appendLog(() => {
@@ -233,7 +264,9 @@ export function App({
               <Box paddingLeft={1}>
                 <Text color="green">[✔] </Text>
                 <Text bold>{name} </Text>
-                <Text dimColor>saved {savings}% ({(outSize / (1024 * 1024)).toFixed(1)} MB)</Text>
+                <Text dimColor>
+                  saved {savings}% ({(outSize / (1024 * 1024)).toFixed(1)} MB)
+                </Text>
               </Box>
             );
           }
@@ -262,27 +295,71 @@ export function App({
 
   const handleStartScan = useCallback(
     async (targetDir: string) => {
-      const resolved = resolve(targetDir);
-      setRootDir(resolved);
-      appendLog(() => (
-        <Box>
-          <Text dimColor>&gt; /scan {resolved}</Text>
-        </Box>
-      ));
-      const scannedFiles = await startScan(resolved);
-      if (ffmpegCaps) {
-        applyProfile(currentProfile, ffmpegCaps);
+      if (scanBusyRef.current || isEncodingRef.current) {
+        appendLog(() => (
+          <Box marginY={1}>
+            <Text color="yellow">
+              {isEncodingRef.current
+                ? "Cannot rescan while an encode is running."
+                : "A scan is already in progress."}
+            </Text>
+          </Box>
+        ));
+        return;
       }
-      appendLog(() => (
-        <StartupCard
-          rootDir={resolved}
-          files={scannedFiles}
-          ffmpegCaps={ffmpegCaps}
-          currentProfile={currentProfile}
-        />
-      ));
+      scanBusyRef.current = true;
+      try {
+        const resolved = resolve(targetDir);
+        setRootDir(resolved);
+        appendLog(() => (
+          <Box>
+            <Text dimColor>&gt; /scan {resolved}</Text>
+          </Box>
+        ));
+        const scannedFiles = await startScan(resolved);
+        if (ffmpegCaps) {
+          applyProfile(currentProfile, ffmpegCaps);
+        }
+        appendLog(() => (
+          <StartupCard
+            rootDir={resolved}
+            files={scannedFiles}
+            ffmpegCaps={ffmpegCaps}
+            currentProfile={currentProfile}
+          />
+        ));
+      } finally {
+        scanBusyRef.current = false;
+      }
     },
     [startScan, ffmpegCaps, currentProfile, applyProfile, appendLog],
+  );
+
+  /** Run an encode and always surface the outcome (results table or the error). */
+  const runEncoding = useCallback(
+    (indices: number[]) => {
+      if (!ffmpegCaps) return;
+      loggedDoneFilesRef.current.clear();
+      void startEncoding(indices, ffmpegCaps)
+        .then((finalFiles) => {
+          const results = toResults(finalFiles);
+          appendLog(() => (
+            <ResultsTable results={results} outputDir={join(rootDir, "Prestron-Encoded")} />
+          ));
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          appendLog(() => (
+            <Box marginY={1} flexDirection="column">
+              <Text color="red">Encode could not run: {msg}</Text>
+              <Text dimColor>
+                The session is still active. Fix the problem and run /encode again.
+              </Text>
+            </Box>
+          ));
+        });
+    },
+    [ffmpegCaps, startEncoding, appendLog, rootDir],
   );
 
   const handleEncodeConfirm = useCallback(
@@ -301,27 +378,9 @@ export function App({
         .map((p) => batchState.files.findIndex((f) => f.path === p))
         .filter((i) => i >= 0);
 
-      loggedDoneFilesRef.current.clear();
-      void startEncoding(indices, ffmpegCaps).then(() => {
-        appendLog(() => {
-          const results: FileResult[] = batchState.files.map((f) => ({
-            sourcePath: f.path,
-            outputPath: f.plan?.outputFile ?? "",
-            sourceSizeBytes: f.sourceSizeBytes,
-            outputSizeBytes: f.outputSizeBytes,
-            state: f.phase === "done" ? "done" : f.phase === "failed" ? "failed" : "skipped",
-            error: f.error ?? undefined,
-          }));
-          return (
-            <ResultsTable
-              results={results}
-              outputDir={join(rootDir, "Prestron-Encoded")}
-            />
-          );
-        });
-      });
+      runEncoding(indices);
     },
-    [ffmpegCaps, batchState.files, startEncoding, appendLog, rootDir],
+    [ffmpegCaps, batchState.files, appendLog, runEncoding],
   );
 
   const handleSlashCommand = useCallback(
@@ -336,19 +395,26 @@ export function App({
           if (isEncoding) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">An encode job is already in progress. Use /status to view progress or /cancel to abort.</Text>
+                <Text color="yellow">
+                  An encode job is already in progress. Use /status to view progress or /cancel to
+                  abort.
+                </Text>
               </Box>
             ));
           } else if (batchState.phase === "scanning" || batchState.phase === "probing") {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">Scanning and probing files in progress... please wait a moment before encoding.</Text>
+                <Text color="yellow">
+                  Scanning and probing files in progress... please wait a moment before encoding.
+                </Text>
               </Box>
             ));
           } else if (batchState.files.length === 0) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">No video files found to encode. Run /scan &lt;folder&gt; first.</Text>
+                <Text color="yellow">
+                  No video files found to encode. Run /scan &lt;folder&gt; first.
+                </Text>
               </Box>
             ));
           } else {
@@ -361,20 +427,34 @@ export function App({
             if (batchState.phase === "scanning" || batchState.phase === "probing") {
               return (
                 <Box marginY={1}>
-                  <Text color="yellow">Scanning and probing files in progress... please wait a moment.</Text>
+                  <Text color="yellow">
+                    Scanning and probing files in progress... please wait a moment.
+                  </Text>
                 </Box>
               );
             }
             if (batchState.files.length === 0) {
               return (
-                <Box marginY={1} borderStyle="single" borderColor="blue" paddingX={1} flexDirection="column">
-                  <Text bold color="blue">File Analysis &amp; Plans:</Text>
-                  <Text dimColor>No video files found in {rootDir}. Run /scan &lt;folder&gt; first.</Text>
+                <Box
+                  marginY={1}
+                  borderStyle="single"
+                  borderColor="blue"
+                  paddingX={1}
+                  flexDirection="column"
+                >
+                  <Text bold color="blue">
+                    File Analysis &amp; Plans:
+                  </Text>
+                  <Text dimColor>
+                    No video files found in {rootDir}. Run /scan &lt;folder&gt; first.
+                  </Text>
                 </Box>
               );
             }
 
-            const reencodeCount = batchState.files.filter((f) => f.plan?.videoAction === "encode").length;
+            const reencodeCount = batchState.files.filter(
+              (f) => f.plan?.videoAction === "encode",
+            ).length;
             const copyCount = batchState.files.filter((f) => f.plan?.videoAction === "copy").length;
 
             const DISPLAY_LIMIT = 8;
@@ -382,9 +462,20 @@ export function App({
             const remainingCount = batchState.files.length - shownFiles.length;
 
             return (
-              <Box flexDirection="column" marginY={1} borderStyle="single" borderColor="blue" paddingX={1}>
-                <Text bold color="blue">File Analysis &amp; Plans ({String(batchState.files.length)} files):</Text>
-                <Text dimColor>Profile: {currentProfile} │ {String(reencodeCount)} to re-encode, {String(copyCount)} to copy passthrough</Text>
+              <Box
+                flexDirection="column"
+                marginY={1}
+                borderStyle="single"
+                borderColor="blue"
+                paddingX={1}
+              >
+                <Text bold color="blue">
+                  File Analysis &amp; Plans ({String(batchState.files.length)} files):
+                </Text>
+                <Text dimColor>
+                  Profile: {currentProfile} │ {String(reencodeCount)} to re-encode,{" "}
+                  {String(copyCount)} to copy passthrough
+                </Text>
                 <Box marginY={0} />
                 {shownFiles.map((f, i) => {
                   const name = basename(f.path);
@@ -398,16 +489,21 @@ export function App({
                   return (
                     <Box key={i} flexDirection="column" marginY={0}>
                       <Box>
-                        <Text bold color="white">{name}</Text>
+                        <Text bold color="white">
+                          {name}
+                        </Text>
                         <Text color={isCopy ? "green" : "cyan"}> → {targetDesc}</Text>
                       </Box>
-                      {reason !== "" && <Text dimColor>  ↳ {reason}</Text>}
+                      {reason !== "" && <Text dimColor> ↳ {reason}</Text>}
                     </Box>
                   );
                 })}
                 {remainingCount > 0 && (
                   <Box marginTop={1}>
-                    <Text dimColor>… and {String(remainingCount)} more files (run /encode to inspect full interactive checklist)</Text>
+                    <Text dimColor>
+                      … and {String(remainingCount)} more files (run /encode to inspect full
+                      interactive checklist)
+                    </Text>
                   </Box>
                 )}
               </Box>
@@ -419,7 +515,9 @@ export function App({
           if (batchState.files.length === 0) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">No video files found in {rootDir}. Run /scan &lt;folder&gt; first.</Text>
+                <Text color="yellow">
+                  No video files found in {rootDir}. Run /scan &lt;folder&gt; first.
+                </Text>
               </Box>
             ));
           } else {
@@ -431,7 +529,9 @@ export function App({
           if (batchState.files.length === 0) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">No video files found in {rootDir}. Run /scan &lt;folder&gt; first.</Text>
+                <Text color="yellow">
+                  No video files found in {rootDir}. Run /scan &lt;folder&gt; first.
+                </Text>
               </Box>
             ));
           } else {
@@ -444,7 +544,9 @@ export function App({
           if (batchState.files.length === 0) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">No video files found in {rootDir}. Run /scan &lt;folder&gt; first.</Text>
+                <Text color="yellow">
+                  No video files found in {rootDir}. Run /scan &lt;folder&gt; first.
+                </Text>
               </Box>
             ));
             break;
@@ -466,7 +568,9 @@ export function App({
             break;
           }
 
-          const targetFile = batchState.files.find((f) => f.mediaInfo && f.plan?.videoAction === "encode") ?? batchState.files[0];
+          const targetFile =
+            batchState.files.find((f) => f.mediaInfo && f.plan?.videoAction === "encode") ??
+            batchState.files[0];
           const media = targetFile?.mediaInfo;
           const plan = targetFile?.plan;
 
@@ -479,41 +583,86 @@ export function App({
             break;
           }
 
+          if (calibrateBusyRef.current) {
+            appendLog(() => (
+              <Box marginY={1}>
+                <Text color="yellow">A calibration sample is already running.</Text>
+              </Box>
+            ));
+            break;
+          }
+          calibrateBusyRef.current = true;
+          calibrateCancelledRef.current = false;
+
           appendLog(() => (
             <Box flexDirection="column" marginY={1}>
-              <Text bold color="cyan">&gt; /calibrate: Running 20s sample encode on {basename(targetFile.path)}...</Text>
-              <Text dimColor>Measuring real-world encoder compression ratio &amp; speed to calibrate local estimates.</Text>
+              <Text bold color="cyan">
+                &gt; /calibrate: Running 20s sample encode on {basename(targetFile.path)}...
+              </Text>
+              <Text dimColor>
+                Measuring real-world encoder compression ratio &amp; speed to calibrate local
+                estimates.
+              </Text>
             </Box>
           ));
 
           void (async () => {
             const store = openJournalStore();
             try {
-              const result = await runSampleEncode(
-                media,
-                plan,
-                ffmpegCaps,
-                store,
-                { ffmpegPath, ffprobePath },
-              );
+              const result = await runSampleEncode(media, plan, ffmpegCaps, store, {
+                ffmpegPath,
+                ffprobePath,
+              });
+              if (calibrateCancelledRef.current) return;
               const savedPct = Math.round((1 - result.measuredCompressionRatio) * 100);
               appendLog(() => (
-                <Box flexDirection="column" borderStyle="round" borderColor="green" paddingX={1} marginY={1}>
-                  <Text bold color="green">✔ Calibration Completed!</Text>
-                  <Text>Source: <Text bold>{basename(result.sourcePath)}</Text></Text>
-                  <Text>Sample Duration: {String(result.sampleDurationSecs)}s │ Encode Time: {(result.encodeTimeMs / 1000).toFixed(1)}s ({result.encodeSpeed})</Text>
-                  <Text>Measured Output Ratio: <Text bold color="cyan">{String(result.measuredCompressionRatio)}</Text> (saves ~{String(savedPct)}% storage)</Text>
-                  <Text>Measured Video Ratio: <Text bold color="magenta">{String(result.measuredVideoCompressionRatio)}</Text></Text>
-                  <Text dimColor>Recorded to local journal. Future estimates for matching files are now calibrated.</Text>
+                <Box
+                  flexDirection="column"
+                  borderStyle="round"
+                  borderColor="green"
+                  paddingX={1}
+                  marginY={1}
+                >
+                  <Text bold color="green">
+                    ✔ Calibration Completed!
+                  </Text>
+                  <Text>
+                    Source: <Text bold>{basename(result.sourcePath)}</Text>
+                  </Text>
+                  <Text>
+                    Sample Duration: {String(result.sampleDurationSecs)}s │ Encode Time:{" "}
+                    {(result.encodeTimeMs / 1000).toFixed(1)}s ({result.encodeSpeed})
+                  </Text>
+                  <Text>
+                    Measured Output Ratio:{" "}
+                    <Text bold color="cyan">
+                      {String(result.measuredCompressionRatio)}
+                    </Text>{" "}
+                    (saves ~{String(savedPct)}% storage)
+                  </Text>
+                  <Text>
+                    Measured Video Ratio:{" "}
+                    <Text bold color="magenta">
+                      {String(result.measuredVideoCompressionRatio)}
+                    </Text>
+                  </Text>
+                  <Text dimColor>
+                    Recorded to local journal. Future estimates for matching files are now
+                    calibrated.
+                  </Text>
                 </Box>
               ));
             } catch (err) {
+              if (calibrateCancelledRef.current) return;
               appendLog(() => (
                 <Box marginY={1}>
-                  <Text color="red">Calibration sample failed: {err instanceof Error ? err.message : String(err)}</Text>
+                  <Text color="red">
+                    Calibration sample failed: {err instanceof Error ? err.message : String(err)}
+                  </Text>
                 </Box>
               ));
             } finally {
+              calibrateBusyRef.current = false;
               store.close();
             }
           })();
@@ -530,7 +679,9 @@ export function App({
 
         case "resume": {
           appendLog(() => (
-            <Box><Text dimColor>&gt; /resume</Text></Box>
+            <Box>
+              <Text dimColor>&gt; /resume</Text>
+            </Box>
           ));
           if (isEncoding) {
             appendLog(() => (
@@ -542,7 +693,13 @@ export function App({
           }
           const store = openJournalStore();
           const activeBatch = store.getActiveBatch(rootDir);
-          if (!activeBatch) {
+          if (!ffmpegCaps) {
+            appendLog(() => (
+              <Box marginY={1}>
+                <Text color="yellow">FFmpeg capabilities not ready yet.</Text>
+              </Box>
+            ));
+          } else if (!activeBatch) {
             appendLog(() => (
               <Box marginY={1} flexDirection="column">
                 <Text color="yellow">No unfinished batch found in journal for {rootDir}</Text>
@@ -550,22 +707,32 @@ export function App({
               </Box>
             ));
           } else {
-            const pendingJobs = store.getJobsForBatch(activeBatch.id).filter(
-              (j) => j.state === "pending" || j.state === "encoding",
-            );
+            const pendingJobs = store
+              .getJobsForBatch(activeBatch.id)
+              .filter(
+                (j) =>
+                  j.state === "pending" ||
+                  j.state === "encoding" ||
+                  j.state === "verifying" ||
+                  j.state === "interrupted" ||
+                  j.state === "failed",
+              );
             appendLog(() => (
               <Box flexDirection="column" marginY={1}>
-                <Text color="green">Found interrupted batch {activeBatch.id} ({String(pendingJobs.length)} unfinished job(s)).</Text>
+                <Text color="green">
+                  Found interrupted batch {activeBatch.id} ({String(pendingJobs.length)} unfinished
+                  job(s)).
+                </Text>
                 <Text dimColor>Resuming encoding...</Text>
               </Box>
             ));
-            if (pendingJobs.length > 0 && ffmpegCaps) {
+            if (pendingJobs.length > 0) {
               const pendingPaths = new Set(pendingJobs.map((j) => j.sourcePath));
               const indices = batchState.files
                 .map((f, idx) => (pendingPaths.has(f.path) ? idx : -1))
                 .filter((idx) => idx >= 0);
               if (indices.length > 0) {
-                void startEncoding(indices, ffmpegCaps);
+                runEncoding(indices);
               } else {
                 setActivePanel("encode");
               }
@@ -579,65 +746,88 @@ export function App({
 
         case "verify": {
           appendLog(() => (
-            <Box><Text dimColor>&gt; /verify</Text></Box>
+            <Box>
+              <Text dimColor>&gt; /verify</Text>
+            </Box>
           ));
-          const encodedDir = join(rootDir, "Prestron-Encoded");
+          if (verifyBusyRef.current) {
+            appendLog(() => (
+              <Box marginY={1}>
+                <Text color="yellow">A verification is already running.</Text>
+              </Box>
+            ));
+            break;
+          }
+          if (isEncoding) {
+            appendLog(() => (
+              <Box marginY={1}>
+                <Text color="yellow">Wait for the running encode to finish before verifying.</Text>
+              </Box>
+            ));
+            break;
+          }
+          verifyBusyRef.current = true;
+          appendLog(() => (
+            <Box marginY={1}>
+              <Text dimColor>
+                Re-verifying outputs against their sources (probe + decode test)...
+              </Text>
+            </Box>
+          ));
           void (async () => {
+            const store = openJournalStore();
             try {
-              const entries = await readdir(encodedDir, { withFileTypes: true });
-              const mkvFiles = entries.filter((e) => e.isFile() && e.name.toLowerCase().endsWith(".mkv"));
-              if (mkvFiles.length === 0) {
+              const entries: VerifyEntry[] = await verifyFolder(store, rootDir, {
+                ffmpegPath,
+                ffprobePath,
+              });
+              if (entries.length === 0) {
                 appendLog(() => (
                   <Box marginY={1} flexDirection="column">
-                    <Text color="yellow">No encoded video files found in Prestron-Encoded/ to verify.</Text>
-                    <Text dimColor>Directory: {encodedDir}</Text>
+                    <Text color="yellow">No encoded outputs found to verify.</Text>
+                    <Text dimColor>Run /encode to process files first.</Text>
                   </Box>
                 ));
                 return;
               }
-
-              const verifiedItems: { name: string; size: string; status: string; ok: boolean }[] = [];
-              for (const f of mkvFiles) {
-                const fullPath = join(encodedDir, f.name);
-                const s = await stat(fullPath);
-                const sizeMb = (s.size / (1024 * 1024)).toFixed(1);
-                if (s.size > 0) {
-                  verifiedItems.push({
-                    name: f.name,
-                    size: `${sizeMb} MB`,
-                    status: "Valid output (non-empty container)",
-                    ok: true,
-                  });
-                } else {
-                  verifiedItems.push({
-                    name: f.name,
-                    size: "0 B",
-                    status: "Corrupt output (0 bytes)",
-                    ok: false,
-                  });
-                }
-              }
-
+              const bad = entries.filter((e) => e.status !== "ok").length;
               appendLog(() => (
-                <Box flexDirection="column" borderStyle="single" borderColor="cyan" paddingX={1} marginY={1}>
-                  <Text bold color="cyan">Output Verification ({String(verifiedItems.length)} files in Prestron-Encoded/):</Text>
-                  {verifiedItems.map((item, idx) => (
+                <Box
+                  flexDirection="column"
+                  borderStyle="single"
+                  borderColor={bad === 0 ? "green" : "red"}
+                  paddingX={1}
+                  marginY={1}
+                >
+                  <Text bold color="cyan">
+                    Output Verification ({String(entries.length)} files, {String(bad)} problem(s)):
+                  </Text>
+                  {entries.map((item, idx) => (
                     <Box key={idx}>
-                      <Text bold color={item.ok ? "green" : "red"}>{item.ok ? "✔ " : "✖ "}</Text>
-                      <Text bold>{item.name.padEnd(32).slice(0, 32)} </Text>
-                      <Text color="blue">{item.size.padEnd(10)} </Text>
-                      <Text color={item.ok ? "green" : "red"}>{item.status}</Text>
+                      <Text bold color={item.status === "ok" ? "green" : "red"}>
+                        {item.status === "ok" ? "✔ " : "✖ "}
+                      </Text>
+                      <Text bold>{basename(item.output ?? item.source)} </Text>
+                      <Text color={item.status === "ok" ? "green" : "red"}>
+                        {item.status === "ok"
+                          ? "verified"
+                          : `${item.status}${item.failedCheck ? ` (${item.failedCheck})` : item.error ? ` (${item.error})` : ""}`}
+                      </Text>
                     </Box>
                   ))}
                 </Box>
               ));
-            } catch {
+            } catch (err) {
               appendLog(() => (
-                <Box marginY={1} flexDirection="column">
-                  <Text color="yellow">Prestron-Encoded directory does not exist yet for this folder.</Text>
-                  <Text dimColor>Run /encode to process files first.</Text>
+                <Box marginY={1}>
+                  <Text color="red">
+                    Verification failed to run: {err instanceof Error ? err.message : String(err)}
+                  </Text>
                 </Box>
               ));
+            } finally {
+              verifyBusyRef.current = false;
+              store.close();
             }
           })();
           break;
@@ -645,31 +835,29 @@ export function App({
 
         case "report":
           appendLog(() => {
-            const finishedFiles = batchState.files.filter((f) => f.phase === "done" || f.phase === "failed");
+            const finishedFiles = batchState.files.filter(
+              (f) => f.phase === "done" || f.phase === "failed",
+            );
             if (finishedFiles.length === 0) {
               return (
-                <Box marginY={1} borderStyle="single" borderColor="cyan" paddingX={1} flexDirection="column">
-                  <Text bold color="cyan">Batch Report:</Text>
+                <Box
+                  marginY={1}
+                  borderStyle="single"
+                  borderColor="cyan"
+                  paddingX={1}
+                  flexDirection="column"
+                >
+                  <Text bold color="cyan">
+                    Batch Report:
+                  </Text>
                   <Text dimColor>No encoding jobs have been executed yet in this session.</Text>
                   <Text dimColor>Run /encode to select and encode files first.</Text>
                 </Box>
               );
             }
 
-            const results: FileResult[] = batchState.files.map((f) => ({
-              sourcePath: f.path,
-              outputPath: f.plan?.outputFile ?? "",
-              sourceSizeBytes: f.sourceSizeBytes,
-              outputSizeBytes: f.outputSizeBytes,
-              state: f.phase === "done" ? "done" : f.phase === "failed" ? "failed" : "skipped",
-              error: f.error ?? undefined,
-            }));
-            return (
-              <ResultsTable
-                results={results}
-                outputDir={join(rootDir, "Prestron-Encoded")}
-              />
-            );
+            const results: FileResult[] = toResults(batchState.files);
+            return <ResultsTable results={results} outputDir={join(rootDir, "Prestron-Encoded")} />;
           });
           break;
 
@@ -682,17 +870,34 @@ export function App({
             const pending = batchState.files.filter((f) => f.phase === "pending").length;
             const done = batchState.files.filter((f) => f.phase === "done").length;
             const failed = batchState.files.filter((f) => f.phase === "failed").length;
-            const active = batchState.activeFileIndex >= 0 ? batchState.files[batchState.activeFileIndex] : null;
+            const active =
+              batchState.activeFileIndex >= 0 ? batchState.files[batchState.activeFileIndex] : null;
 
             return (
-              <Box flexDirection="column" borderStyle="single" borderColor="cyan" paddingX={1} marginY={1}>
-                <Text bold color="cyan">Prestron Status: {batchState.phase.toUpperCase()}</Text>
-                <Text>Directory: <Text bold>{rootDir}</Text></Text>
-                <Text>Active Profile: <Text bold color="green">{currentProfile}</Text></Text>
-                <Text>Total files: {String(batchState.files.length)} │ Done: {String(done)} │ Pending: {String(pending)} │ Failed: {String(failed)}</Text>
-                {active && (
-                  <Text color="green">Currently encoding: {basename(active.path)}</Text>
-                )}
+              <Box
+                flexDirection="column"
+                borderStyle="single"
+                borderColor="cyan"
+                paddingX={1}
+                marginY={1}
+              >
+                <Text bold color="cyan">
+                  Prestron Status: {batchState.phase.toUpperCase()}
+                </Text>
+                <Text>
+                  Directory: <Text bold>{rootDir}</Text>
+                </Text>
+                <Text>
+                  Active Profile:{" "}
+                  <Text bold color="green">
+                    {currentProfile}
+                  </Text>
+                </Text>
+                <Text>
+                  Total files: {String(batchState.files.length)} │ Done: {String(done)} │ Pending:{" "}
+                  {String(pending)} │ Failed: {String(failed)}
+                </Text>
+                {active && <Text color="green">Currently encoding: {basename(active.path)}</Text>}
               </Box>
             );
           });
@@ -700,12 +905,16 @@ export function App({
 
         case "cancel":
           if (isEncoding) {
-            abort();
-            appendLog(() => (
-              <Box marginY={1}>
-                <Text color="red">Encode aborted by user.</Text>
-              </Box>
-            ));
+            void abort().then(() => {
+              appendLog(() => (
+                <Box marginY={1} flexDirection="column">
+                  <Text color="red">
+                    Encode aborted by user; the current file was marked interrupted.
+                  </Text>
+                  <Text dimColor>Continue later with /resume or: prestron resume {rootDir}</Text>
+                </Box>
+              ));
+            });
           } else if (activePanel !== null) {
             setActivePanel(null);
             appendLog(() => (
@@ -724,26 +933,107 @@ export function App({
 
         case "help":
           appendLog(() => (
-            <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginY={1}>
-              <Text bold color="cyan">Prestron Media Encoder — Help &amp; Commands</Text>
+            <Box
+              flexDirection="column"
+              borderStyle="round"
+              borderColor="cyan"
+              paddingX={1}
+              marginY={1}
+            >
+              <Text bold color="cyan">
+                Prestron Media Encoder — Help &amp; Commands
+              </Text>
               <Box flexDirection="column" marginTop={1}>
-                <Text><Text bold color="yellow">/encode</Text>    - Choose files and start batch encoding</Text>
-                <Text><Text bold color="yellow">/analyze</Text>   - Show classification and planned encode settings</Text>
-                <Text><Text bold color="yellow">/files</Text>     - Browse all files with estimates &amp; recommendations</Text>
-                <Text><Text bold color="yellow">/info [n]</Text>   - Deep inspection of streams, reasons &amp; settings</Text>
-                <Text><Text bold color="yellow">/calibrate</Text>  - Run quick 20s sample to measure real compression</Text>
-                <Text><Text bold color="yellow">/scan [dir]</Text> - Scan or rescan folder for video files</Text>
-                <Text><Text bold color="yellow">/profile [p]</Text>- Select active quality profile (movie/series/anime/conservative)</Text>
-                <Text><Text bold color="yellow">/resume</Text>    - Continue interrupted jobs from SQLite journal</Text>
-                <Text><Text bold color="yellow">/verify</Text>    - Check output integrity in Prestron-Encoded</Text>
-                <Text><Text bold color="yellow">/report</Text>    - Display batch compression savings table</Text>
-                <Text><Text bold color="yellow">/settings</Text>  - Configure mouse, branding, and quality presets</Text>
-                <Text><Text bold color="yellow">/status</Text>    - Show current state and active job progress</Text>
-                <Text><Text bold color="yellow">/cancel</Text>    - Safely abort current encode or close panel</Text>
-                <Text><Text bold color="yellow">/quit</Text>      - Exit Prestron Media Encoder cleanly</Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /encode
+                  </Text>{" "}
+                  - Choose files and start batch encoding
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /analyze
+                  </Text>{" "}
+                  - Show classification and planned encode settings
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /files
+                  </Text>{" "}
+                  - Browse all files with estimates &amp; recommendations
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /info [n]
+                  </Text>{" "}
+                  - Deep inspection of streams, reasons &amp; settings
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /calibrate
+                  </Text>{" "}
+                  - Run quick 20s sample to measure real compression
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /scan [dir]
+                  </Text>{" "}
+                  - Scan or rescan folder for video files
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /profile [p]
+                  </Text>
+                  - Select active quality profile (movie/series/anime/conservative)
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /resume
+                  </Text>{" "}
+                  - Continue interrupted jobs from SQLite journal
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /verify
+                  </Text>{" "}
+                  - Check output integrity in Prestron-Encoded
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /report
+                  </Text>{" "}
+                  - Display batch compression savings table
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /settings
+                  </Text>{" "}
+                  - Configure mouse, branding, and quality presets
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /status
+                  </Text>{" "}
+                  - Show current state and active job progress
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /cancel
+                  </Text>{" "}
+                  - Safely abort current encode or close panel
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /quit
+                  </Text>{" "}
+                  - Exit Prestron Media Encoder cleanly
+                </Text>
               </Box>
               <Box marginTop={1}>
-                <Text dimColor>Keyboard: / for palette, Tab to complete, ↑/↓ for history, Esc to close panels, Ctrl+C to cancel/quit</Text>
+                <Text dimColor>
+                  Keyboard: / for palette, Tab to complete, ↑/↓ for history, Esc to close panels,
+                  Ctrl+C to cancel/quit
+                </Text>
               </Box>
             </Box>
           ));
@@ -770,7 +1060,9 @@ export function App({
       if (input.startsWith("/")) {
         const withoutSlash = input.slice(1).trim();
         const firstSpace = withoutSlash.indexOf(" ");
-        const rawCmd = (firstSpace === -1 ? withoutSlash : withoutSlash.slice(0, firstSpace)).toLowerCase();
+        const rawCmd = (
+          firstSpace === -1 ? withoutSlash : withoutSlash.slice(0, firstSpace)
+        ).toLowerCase();
         let arg = (firstSpace === -1 ? "" : withoutSlash.slice(firstSpace + 1)).trim();
         // Strip enclosing quotes from paths (e.g. "C:\Path with spaces" -> C:\Path with spaces)
         arg = arg.replace(/^["']|["']$/g, "").trim();
@@ -803,7 +1095,9 @@ export function App({
                 applyProfile(arg as ProfileName, ffmpegCaps);
               }
               appendLog(() => (
-                <Box><Text color="green">Profile changed to {arg}</Text></Box>
+                <Box>
+                  <Text color="green">Profile changed to {arg}</Text>
+                </Box>
               ));
             } else {
               appendLog(() => (
@@ -828,7 +1122,9 @@ export function App({
           if (batchState.files.length === 0) {
             appendLog(() => (
               <Box marginY={1}>
-                <Text color="yellow">No video files found in {rootDir}. Run /scan &lt;folder&gt; first.</Text>
+                <Text color="yellow">
+                  No video files found in {rootDir}. Run /scan &lt;folder&gt; first.
+                </Text>
               </Box>
             ));
             return;
@@ -837,7 +1133,11 @@ export function App({
           if (arg) {
             // Check if arg is a 1-based index
             const parsedNum = parseInt(arg.replace(/^#/, ""), 10);
-            if (!Number.isNaN(parsedNum) && parsedNum >= 1 && parsedNum <= batchState.files.length) {
+            if (
+              !Number.isNaN(parsedNum) &&
+              parsedNum >= 1 &&
+              parsedNum <= batchState.files.length
+            ) {
               setSelectedInfoIndex(parsedNum - 1);
               setActivePanel("info");
               return;
@@ -857,7 +1157,10 @@ export function App({
             appendLog(() => (
               <Box flexDirection="column" marginY={1}>
                 <Text color="yellow">No file matching "{arg}".</Text>
-                <Text dimColor>Usage: /info &lt;index (1..{String(batchState.files.length)})&gt; or /info &lt;filename&gt;</Text>
+                <Text dimColor>
+                  Usage: /info &lt;index (1..{String(batchState.files.length)})&gt; or /info
+                  &lt;filename&gt;
+                </Text>
               </Box>
             ));
             return;
@@ -873,7 +1176,22 @@ export function App({
           return;
         }
 
-        handleSlashCommand(rawCmd as SlashCommand);
+        const known = ALL_COMMANDS.map((c) => c.name as string);
+        if (known.includes(rawCmd)) {
+          handleSlashCommand(rawCmd as SlashCommand);
+        } else {
+          const hint = suggestCommand(rawCmd, known);
+          appendLog(() => (
+            <Box marginY={1} flexDirection="column">
+              <Text color="yellow">Unknown command: /{rawCmd}</Text>
+              {hint !== null ? (
+                <Text dimColor>Did you mean /{hint}?</Text>
+              ) : (
+                <Text dimColor>Type / to see all commands.</Text>
+              )}
+            </Box>
+          ));
+        }
         return;
       }
 
@@ -890,9 +1208,13 @@ export function App({
       appendLog(() => (
         <Box>
           <Text dimColor>Unknown command: "{input}". Type </Text>
-          <Text bold color="yellow">/</Text>
+          <Text bold color="yellow">
+            /
+          </Text>
           <Text dimColor> for command palette or </Text>
-          <Text bold color="yellow">?</Text>
+          <Text bold color="yellow">
+            ?
+          </Text>
           <Text dimColor> for help.</Text>
         </Box>
       ));
@@ -900,22 +1222,15 @@ export function App({
     [handleSlashCommand, handleStartScan, ffmpegCaps, applyProfile, appendLog, rootDir],
   );
 
-  // Ctrl+C Handling:
-  // (c) Ctrl+C at idle prompt shows "Press Ctrl+C again to exit", and during encode asks confirmation
+  // Ctrl+C Handling (exitOnCtrlC is disabled in Ink, so we own it):
+  //  - during an encode: first press asks "Cancel? (y/N)"
+  //  - at idle: first press warns, second press (within 3 s) quits
   const handleCtrlC = useCallback(() => {
     if (isEncoding) {
-      if (encodeCancelPrompt) {
-        // Second Ctrl+C during encode -> abort and exit
-        abort();
-        quit();
-      } else {
-        // First Ctrl+C during encode -> ask confirmation
-        setEncodeCancelPrompt(true);
-      }
+      setEncodeCancelPrompt(true);
       return;
     }
 
-    // At idle prompt:
     if (idleCtrlCCount === 0) {
       setIdleCtrlCCount(1);
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
@@ -923,24 +1238,43 @@ export function App({
         setIdleCtrlCCount(0);
       }, 3000);
     } else {
-      // Second Ctrl+C -> clean exit
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       quit();
     }
-  }, [isEncoding, encodeCancelPrompt, abort, quit, idleCtrlCCount]);
+  }, [isEncoding, quit, idleCtrlCCount]);
+
+  // Cancel prompt: y confirms (abort, wait, quit); n / Esc / Enter dismisses.
+  useInput(
+    (input, key) => {
+      if (key.ctrl && input === "c") {
+        quit();
+        return;
+      }
+      if (input === "y" || input === "Y") {
+        setEncodeCancelPrompt(false);
+        quit();
+        return;
+      }
+      if (input === "n" || input === "N" || key.escape || key.return) {
+        setEncodeCancelPrompt(false);
+      }
+    },
+    { isActive: encodeCancelPrompt },
+  );
+
+  // If the encode ends while the prompt is open, drop the prompt.
+  useEffect(() => {
+    if (!isEncoding && encodeCancelPrompt) setEncodeCancelPrompt(false);
+  }, [isEncoding, encodeCancelPrompt]);
 
   // Active file for live encoding progress
   const activeFile =
-    batchState.activeFileIndex >= 0
-      ? (batchState.files[batchState.activeFileIndex] ?? null)
-      : null;
+    batchState.activeFileIndex >= 0 ? (batchState.files[batchState.activeFileIndex] ?? null) : null;
 
   return (
     <Box flexDirection="column">
       {/* 1. Static history items (scrollback) */}
-      <Static items={staticItems}>
-        {(item) => <Box key={item.id}>{item.render()}</Box>}
-      </Static>
+      <Static items={staticItems}>{(item) => <Box key={item.id}>{item.render()}</Box>}</Static>
 
       {/* 2. Compact header above active workspace */}
       <CompactHeader version={version} rootDir={rootDir} hasColor={termCaps.hasColor} />
@@ -954,13 +1288,17 @@ export function App({
         </Box>
       )}
 
+      {batchState.error !== null && batchState.phase !== "encoding" && (
+        <Box marginBottom={1} flexDirection="column">
+          <Text bold color="red">
+            Error: {batchState.error}
+          </Text>
+          <Text dimColor>Try /scan to rescan, or check the folder and ffmpeg paths.</Text>
+        </Box>
+      )}
+
       {encodeCancelPrompt && (
-        <Box
-          borderStyle="round"
-          borderColor="red"
-          paddingX={1}
-          marginBottom={1}
-        >
+        <Box borderStyle="round" borderColor="red" paddingX={1} marginBottom={1}>
           <Text bold color="red">
             Encoding in progress. Cancel? (y/N):{" "}
           </Text>
@@ -989,7 +1327,9 @@ export function App({
             }
             setActivePanel(null);
             appendLog(() => (
-              <Box><Text color="green">Profile changed to {p}</Text></Box>
+              <Box>
+                <Text color="green">Profile changed to {p}</Text>
+              </Box>
             ));
           }}
           onCancel={() => setActivePanel(null)}
@@ -1002,9 +1342,20 @@ export function App({
           settings={settings}
           onSave={(s) => {
             setSettings(s);
+            // Re-plan with the new settings; the hook's options ref is only
+            // refreshed on the next render, so pass them explicitly.
+            if (ffmpegCaps) {
+              applyProfile(currentProfile, ffmpegCaps, {
+                crfOverride: s.crfOverride ?? undefined,
+                presetOverride: s.presetOverride === "auto" ? undefined : s.presetOverride,
+                brandingEnabled: s.brandingEnabled,
+              });
+            }
             setActivePanel(null);
             appendLog(() => (
-              <Box><Text color="green">Settings updated.</Text></Box>
+              <Box>
+                <Text color="green">Settings updated.</Text>
+              </Box>
             ));
           }}
           onCancel={() => setActivePanel(null)}
@@ -1024,16 +1375,18 @@ export function App({
         />
       )}
 
-      {activePanel === "info" && batchState.files.length > 0 && batchState.files[Math.min(selectedInfoIndex, batchState.files.length - 1)] && (
-        <InfoScreen
-          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-          file={batchState.files[Math.min(selectedInfoIndex, batchState.files.length - 1)]!}
-          fileIndex={Math.min(selectedInfoIndex, batchState.files.length - 1)}
-          totalFiles={batchState.files.length}
-          currentProfile={currentProfile}
-          onClose={() => setActivePanel("files")}
-        />
-      )}
+      {activePanel === "info" &&
+        batchState.files.length > 0 &&
+        batchState.files[Math.min(selectedInfoIndex, batchState.files.length - 1)] && (
+          <InfoScreen
+            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+            file={batchState.files[Math.min(selectedInfoIndex, batchState.files.length - 1)]!}
+            fileIndex={Math.min(selectedInfoIndex, batchState.files.length - 1)}
+            totalFiles={batchState.files.length}
+            currentProfile={currentProfile}
+            onClose={() => setActivePanel("files")}
+          />
+        )}
 
       {/* 5. Live encoding progress line */}
       {isEncoding && (
@@ -1083,8 +1436,8 @@ export function App({
           setEncodeCancelPrompt(false);
         }}
         onCtrlC={handleCtrlC}
-        onQuit={quit}
-        disabled={activePanel !== null}
+        onQuit={isEncoding ? undefined : quit}
+        disabled={activePanel !== null || encodeCancelPrompt}
         history={commandHistory}
       />
 

@@ -9,16 +9,34 @@
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { copyFileSync, chmodSync, existsSync } from "node:fs";
+import { getProcessStartTime } from "./processIdentity.js";
 import { suppressSqliteExperimentalWarning } from "../../platform/suppressExperimentalWarning.js";
 
 // Ensure SQLite warning filter is installed before loading node:sqlite
 suppressSqliteExperimentalWarning();
 
 const require = createRequire(import.meta.url);
-const sqliteModule = require("node:sqlite") as {
-  DatabaseSync: new (path: string) => DatabaseSyncType;
-};
-const DatabaseSync = sqliteModule.DatabaseSync;
+
+type DatabaseSyncCtor = new (path: string) => DatabaseSyncType;
+
+/** Load node:sqlite lazily with a clear error on unsupported Node versions. */
+function loadDatabaseSync(): DatabaseSyncCtor {
+  try {
+    const mod = require("node:sqlite") as { DatabaseSync?: DatabaseSyncCtor };
+    if (typeof mod.DatabaseSync !== "function") {
+      throw new Error("node:sqlite does not export DatabaseSync");
+    }
+    return mod.DatabaseSync;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Prestron needs Node.js >= 22.5 with the built-in node:sqlite module ` +
+        `(running ${process.version}). Upgrade Node.js and try again. (${reason})`,
+      { cause: err },
+    );
+  }
+}
 import type { MediaInfo } from "../probe/index.js";
 import {
   StateTransitionError,
@@ -34,10 +52,7 @@ import {
 // Schema DDL
 // ---------------------------------------------------------------------------
 
-const SCHEMA_SQL = `
-PRAGMA journal_mode=WAL;
-PRAGMA synchronous=FULL;
-
+const MIGRATION_1_SQL = `
 CREATE TABLE IF NOT EXISTS batches (
   id          TEXT PRIMARY KEY,
   root_path   TEXT NOT NULL,
@@ -100,16 +115,125 @@ CREATE TABLE IF NOT EXISTS encode_history (
 CREATE INDEX IF NOT EXISTS idx_encode_history_lookup ON encode_history(source_codec, profile_name);
 `;
 
+interface Migration {
+  version: number;
+  /** Runs inside a write transaction; user_version is bumped afterwards. */
+  up: (db: DatabaseSyncType) => void;
+}
+
+function hasColumn(db: DatabaseSyncType, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.some((r) => r.name === column);
+}
+
+function addColumnIfMissing(
+  db: DatabaseSyncType,
+  table: string,
+  column: string,
+  decl: string,
+): void {
+  if (!hasColumn(db, table, column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
+}
+
+/**
+ * Ordered, append-only migrations. Never edit a shipped migration; add a new one.
+ * Version 1 is the original schema (also adopted by pre-versioned databases).
+ */
+const MIGRATIONS: readonly Migration[] = [
+  { version: 1, up: (db) => db.exec(MIGRATION_1_SQL) },
+  {
+    version: 2,
+    up: (db) => {
+      addColumnIfMissing(db, "jobs", "progress_pct", "REAL");
+      addColumnIfMissing(db, "jobs", "last_progress_at", "INTEGER");
+      addColumnIfMissing(db, "jobs", "ffmpeg_pid_start", "TEXT");
+      addColumnIfMissing(db, "jobs", "output_size", "INTEGER");
+    },
+  },
+];
+
+export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+
+const ACTIVE_STATES: readonly JobState[] = ["encoding", "verifying"];
+
 // ---------------------------------------------------------------------------
 // SqliteJournalStore
 // ---------------------------------------------------------------------------
 
 class SqliteJournalStore implements JournalStore {
   private readonly db: DatabaseSyncType;
+  readonly warnings: string[] = [];
 
   constructor(dbPath: string) {
+    const DatabaseSync = loadDatabaseSync();
     this.db = new DatabaseSync(dbPath);
-    this.db.exec(SCHEMA_SQL);
+    const isFile = dbPath !== ":memory:" && dbPath !== "";
+
+    // Must be first so every later statement waits for locks instead of failing.
+    this.db.exec("PRAGMA busy_timeout=5000");
+    this.db.exec("PRAGMA foreign_keys=ON");
+    this.db.exec("PRAGMA synchronous=FULL");
+
+    const rawMode = this.pragma("journal_mode=WAL");
+    const mode = (typeof rawMode === "string" ? rawMode : "").toLowerCase();
+    if (mode !== "wal" && !(mode === "memory" && !isFile)) {
+      this.warnings.push(
+        `SQLite journal_mode is '${mode}' instead of 'wal'; the job journal is less ` +
+          `crash-safe on this filesystem.`,
+      );
+    }
+
+    this.migrate(dbPath, isFile);
+    if (isFile) {
+      try {
+        chmodSync(dbPath, 0o600);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private migrate(dbPath: string, isFile: boolean): void {
+    const current = Number(this.pragma("user_version") ?? 0);
+    if (current >= LATEST_SCHEMA_VERSION) return;
+
+    const hasData =
+      (this.db
+        .prepare(`SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='jobs'`)
+        .get() as unknown) !== undefined;
+    if (isFile && hasData) {
+      const backup = `${dbPath}.bak-v${String(current)}`;
+      if (!existsSync(backup)) {
+        try {
+          this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+          copyFileSync(dbPath, backup);
+          chmodSync(backup, 0o600);
+        } catch (err) {
+          this.warnings.push(
+            `Could not back up journal before migration: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+
+    for (const m of MIGRATIONS) {
+      if (m.version <= current) continue;
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        m.up(this.db);
+        this.db.exec(`PRAGMA user_version=${String(m.version)}`);
+        this.db.exec("COMMIT");
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        throw err;
+      }
+    }
   }
 
   createBatch(batch: Omit<Batch, "id">): Batch {
@@ -222,11 +346,24 @@ class SqliteJournalStore implements JournalStore {
          SET state = 'pending',
              attempts = attempts + 1,
              error = NULL,
+             started_at = NULL,
              finished_at = NULL,
-             output_size = NULL
-         WHERE id = ?`,
+             output_size = NULL,
+             ffmpeg_pid = NULL,
+             ffmpeg_pid_start = NULL,
+             progress_pct = NULL,
+             last_progress_at = NULL
+         WHERE id = ?
+           AND state IN ('failed','interrupted','encoding','verifying','done')`,
       )
       .run(id);
+  }
+
+  updateJobProgress(id: string, progressPct: number, at: number = Date.now()): void {
+    const pct = Math.max(0, Math.min(100, progressPct));
+    this.db
+      .prepare(`UPDATE jobs SET progress_pct = ?, last_progress_at = ? WHERE id = ?`)
+      .run(pct, at, id);
   }
 
   transitionJobState(
@@ -238,7 +375,7 @@ class SqliteJournalStore implements JournalStore {
     >,
   ): void {
     // Manual transaction: BEGIN → check state → update → COMMIT (or ROLLBACK on error)
-    this.db.exec("BEGIN");
+    this.db.exec("BEGIN IMMEDIATE");
     try {
       const row = this.db.prepare(`SELECT state FROM jobs WHERE id = ?`).get(id) as
         Record<string, unknown> | undefined;
@@ -252,6 +389,9 @@ class SqliteJournalStore implements JournalStore {
         this.db.exec("ROLLBACK");
         throw new StateTransitionError(id, from, currentState as JobState);
       }
+      const newPid = updates?.ffmpegPid;
+      const setPid = newPid !== undefined && newPid > 1;
+      const clearPid = !setPid && !ACTIVE_STATES.includes(to);
       this.db
         .prepare(
           `UPDATE jobs SET state = ?,
@@ -260,7 +400,8 @@ class SqliteJournalStore implements JournalStore {
            finished_at = COALESCE(?, finished_at),
            output_size = COALESCE(?, output_size),
            attempts = COALESCE(?, attempts),
-           ffmpeg_pid = COALESCE(?, ffmpeg_pid)
+           ffmpeg_pid = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, ffmpeg_pid) END,
+           ffmpeg_pid_start = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, ffmpeg_pid_start) END
            WHERE id = ?`,
         )
         .run(
@@ -270,7 +411,10 @@ class SqliteJournalStore implements JournalStore {
           updates?.finishedAt ?? null,
           updates?.outputSize ?? null,
           updates?.attempts ?? null,
-          updates?.ffmpegPid ?? null,
+          clearPid ? 1 : 0,
+          setPid ? newPid : null,
+          clearPid ? 1 : 0,
+          setPid ? getProcessStartTime(newPid) : null,
           id,
         );
       this.db.exec("COMMIT");
@@ -286,6 +430,7 @@ class SqliteJournalStore implements JournalStore {
   }
 
   pragma(name: string): unknown {
+    if (!/^[a-z_]+(=[A-Za-z0-9_]+)?$/i.test(name)) throw new Error(`Invalid pragma: ${name}`);
     const row = this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
     return row !== undefined ? Object.values(row)[0] : undefined;
   }
@@ -346,11 +491,7 @@ class SqliteJournalStore implements JournalStore {
       );
   }
 
-  getEncodeHistory(
-    sourceCodec?: string,
-    profileName?: string,
-    limit = 50,
-  ): EncodeHistoryRecord[] {
+  getEncodeHistory(sourceCodec?: string, profileName?: string, limit = 50): EncodeHistoryRecord[] {
     let sql = `SELECT * FROM encode_history`;
     const clauses: string[] = [];
     const params: (string | number)[] = [];
@@ -416,6 +557,9 @@ function rowToJob(row: Record<string, unknown>): Job {
   const finishedAt = row["finished_at"];
   const outputSize = row["output_size"];
   const ffmpegPid = row["ffmpeg_pid"];
+  const pidStart = row["ffmpeg_pid_start"];
+  const progressPct = row["progress_pct"];
+  const lastProgressAt = row["last_progress_at"];
   return {
     id: String(row["id"]),
     batchId: String(row["batch_id"]),
@@ -431,6 +575,9 @@ function rowToJob(row: Record<string, unknown>): Job {
     ...(finishedAt != null ? { finishedAt: Number(finishedAt) } : {}),
     ...(outputSize != null ? { outputSize: Number(outputSize) } : {}),
     ...(ffmpegPid != null ? { ffmpegPid: Number(ffmpegPid) } : {}),
+    ...(typeof pidStart === "string" ? { ffmpegPidStart: pidStart } : {}),
+    ...(progressPct != null ? { progressPct: Number(progressPct) } : {}),
+    ...(lastProgressAt != null ? { lastProgressAt: Number(lastProgressAt) } : {}),
   };
 }
 

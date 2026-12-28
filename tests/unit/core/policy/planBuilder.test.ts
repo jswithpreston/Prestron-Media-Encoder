@@ -126,6 +126,21 @@ describe("buildPlan — warnings", () => {
     expect(plan.warnings.some((w) => w.includes("HDR"))).toBe(true);
   });
 
+  it("HDR source no longer claims colour signalling is preserved without metadata", () => {
+    const plan = buildPlan(
+      makeMediaInfo({
+        isHdr: true,
+        colorTransfer: "smpte2084",
+        colorPrimaries: "bt2020",
+        colorSpace: "bt2020nc",
+      }),
+      makeClassification(),
+      fakeCaps,
+    );
+    expect(plan.warnings.join(" ")).not.toContain("is preserved");
+    expect(plan.warnings.some((w) => w.includes("no mastering-display"))).toBe(true);
+  });
+
   it("VFR source adds VFR warning", () => {
     const plan = buildPlan(makeMediaInfo({ isVfr: true }), makeClassification(), fakeCaps);
     expect(plan.warnings.some((w) => w.includes("VFR") || w.includes("Variable frame rate"))).toBe(

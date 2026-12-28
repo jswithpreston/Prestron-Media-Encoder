@@ -58,18 +58,27 @@ export default defineConfig({
   plugins: [nodeNewBuiltinsPlugin()],
   test: {
     include: ["tests/unit/**/*.test.{ts,tsx}"],
-    exclude: ["tests/integration/**", "node_modules/**", "dist/**"],
+    exclude: ["node_modules/**", "dist/**"],
     environment: "node",
     pool: "forks",
     coverage: {
       provider: "v8",
-      include: ["src/core/**"],
-      exclude: ["src/core/index.ts"],
+      include: ["src/core/**", "src/cli/**", "src/platform/**", "src/bin/**"],
+      exclude: ["src/core/index.ts", "src/**/*.d.ts"],
       thresholds: {
-        lines: 85,
-        functions: 85,
-        branches: 75,
-        statements: 85,
+        // Measured floor across core + cli + platform + bin (ratchet upwards as
+        // cli/ and bin/ gain tests; they are ~0% covered today).
+        lines: 55,
+        functions: 70,
+        branches: 70,
+        statements: 55,
+        // Original targets stay enforced for the core library.
+        "src/core/**": {
+          lines: 85,
+          functions: 85,
+          branches: 75,
+          statements: 85,
+        },
       },
       reporter: ["text", "lcov", "html"],
     },

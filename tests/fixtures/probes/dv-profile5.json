@@ -1,0 +1,50 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_type": "video",
+      "codec_name": "hevc",
+      "width": 1920,
+      "height": 1080,
+      "r_frame_rate": "24000/1001",
+      "avg_frame_rate": "24000/1001",
+      "pix_fmt": "yuv420p10le",
+      "field_order": "progressive",
+      "bit_rate": "4500000",
+      "color_space": "bt2020nc",
+      "color_transfer": "smpte2084",
+      "color_primaries": "bt2020",
+      "side_data_list": [
+        {
+          "side_data_type": "DOVI configuration record",
+          "dv_version_major": 1,
+          "dv_version_minor": 0,
+          "dv_profile": 5,
+          "dv_level": 6,
+          "rpu_present_flag": 1,
+          "el_present_flag": 0,
+          "bl_present_flag": 1,
+          "dv_bl_signal_compatibility_id": 0
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "codec_type": "audio",
+      "codec_name": "aac",
+      "channels": 2,
+      "bit_rate": "128000",
+      "tags": {
+        "language": "eng"
+      }
+    }
+  ],
+  "chapters": [],
+  "format": {
+    "filename": "dv5.mkv",
+    "format_name": "matroska,webm",
+    "duration": "1500.0",
+    "size": "900000000",
+    "bit_rate": "4800000"
+  }
+}

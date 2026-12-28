@@ -14,7 +14,7 @@
  * no conflicting signals exist.
  */
 
-import type { ParsedEpisode } from "../scanner/episodeParser.js";
+import { hasNxNN, type ParsedEpisode } from "../scanner/episodeParser.js";
 import type { MediaInfo } from "../probe/index.js";
 
 // ---------------------------------------------------------------------------
@@ -117,17 +117,9 @@ export function classify(input: ClassifierInput): ClassificationResult {
   }
 
   // No SxxExx pattern but has episode-style numbering (dash + 2 digits)
-  if (ep && !/[Ss]\d{1,2}[Ee]\d{1,4}/.test(stem) && !/\d{1,2}x\d{1,4}/.test(stem)) {
+  if (ep && !/[Ss]\d{1,2}[Ee]\d{1,4}/.test(stem) && !hasNxNN(stem)) {
     animeScore += ANIME_MEDIUM;
     animeReasons.push("Anime-style episode numbering (no SxxExx pattern)");
-  }
-
-  // Japanese audio track — strong anime signal
-  const hasJapaneseAudio = info?.audio.some((a) => a.language === "jpn" || a.language === "ja");
-  if (hasJapaneseAudio) {
-    animeScore += ANIME_STRONG;
-    animeStrongCount++;
-    animeReasons.push("Japanese audio track detected");
   }
 
   // ASS/SSA subtitles (common in anime fansubs)
@@ -143,6 +135,25 @@ export function classify(input: ClassifierInput): ClassificationResult {
     animeReasons.push(`Directory name suggests anime: "${parentDir}"`);
   }
 
+  // Japanese audio track — only a strong anime signal when corroborated by another
+  // anime signal (live-action Japanese dramas/films also have Japanese audio).
+  const hasJapaneseAudio = info?.audio.some((a) => {
+    const lang = a.language?.toLowerCase();
+    return lang === "jpn" || lang === "ja" || lang === "jap";
+  });
+  if (hasJapaneseAudio) {
+    if (animeScore > 0) {
+      animeScore += ANIME_STRONG;
+      animeStrongCount++;
+      animeReasons.push("Japanese audio track detected");
+    } else {
+      animeScore += ANIME_MEDIUM;
+      animeReasons.push(
+        "Japanese audio track detected (no other anime signal — could be live-action)",
+      );
+    }
+  }
+
   // --- Series signals ---
 
   // SxxExx pattern
@@ -153,7 +164,7 @@ export function classify(input: ClassifierInput): ClassificationResult {
   }
 
   // 1x01 pattern
-  if (/\d{1,2}x\d{1,4}/i.test(stem)) {
+  if (hasNxNN(stem)) {
     seriesScore += SERIES_STRONG;
     seriesStrongCount++;
     seriesReasons.push("NxNN episode pattern in filename");
@@ -220,8 +231,9 @@ export function classify(input: ClassifierInput): ClassificationResult {
     movieReasons.push(`Directory name suggests movies: "${parentDir}"`);
   }
 
-  // No season folder in path
+  // No season folder in path (only meaningful when no episode was parsed)
   if (
+    ep == null &&
     !/^(?:Season|Series)\s*\d/i.test(parentDir) &&
     !/^(?:Season|Series)\s*\d/i.test(grandparentDir)
   ) {

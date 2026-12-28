@@ -1,238 +1,311 @@
 /**
- * Recovery module — runs on startup before encoding begins.
+ * Recovery module: runs on startup before encoding begins.
  *
- * Checks journal state and filesystem consistency:
- * 1. Jobs left in 'encoding' or 'verifying' (crashed / killed via kill -9) have their
- *    stale .part files unlinked and are re-queued to 'pending' with attempts++.
- *    Any tracked ffmpeg child PID is terminated (SIGTERM → SIGKILL) to clean up
- *    orphaned processes left behind by a kill -9 of the tool.
- * 2. Jobs left in 'interrupted' (SIGINT/SIGTERM) have any lingering .part unlinked
- *    and are re-queued to 'pending'.
- * 3. Jobs marked 'done' whose output file on disk was deleted (e.g. Prestron-Encoded
- *    was removed by the user) are safely re-queued to 'pending' without corrupting the journal.
- * 4. Stale/orphaned .part files in Prestron-Encoded directories are removed.
+ * Reconciles the journal with the filesystem for one root folder:
+ * 1. Jobs left in 'encoding'/'verifying' (crash / kill -9): the recorded ffmpeg
+ *    PID is terminated ONLY if it is verifiably our ffmpeg (see processIdentity),
+ *    the stale .part is removed (or kept for re-verification, see
+ *    `keepVerifiableParts`) and the job is re-queued.
+ * 2. Jobs left in 'interrupted': lingering .part removed, job re-queued.
+ * 3. Jobs in 'failed': re-queued while attempts < maxAttempts, else left failed.
+ * 4. Jobs in 'done' whose output is missing or has the wrong size: re-queued.
+ * 5. Orphaned .part files belonging to this root are removed. Processes that
+ *    are not recorded in the journal are never signalled.
  */
 
 import { stat, unlink, readdir } from "node:fs/promises";
-import { join } from "node:path";
-import { execa } from "execa";
-import type { JournalStore } from "./journalStore.js";
+import { readdirSync, readlinkSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import type { Job, JournalStore } from "./journalStore.js";
+import { getLockHolderPid } from "./instanceLock.js";
+import {
+  isPidAlive,
+  isSignalablePid,
+  procIdentitySupported,
+  verifyFfmpegIdentity,
+} from "./processIdentity.js";
+
+export interface RecoveryOptions {
+  /** Re-queue a failed job only while its attempts < maxAttempts. Default 3. */
+  maxAttempts?: number;
+  /**
+   * When true, a job in 'verifying' whose .part exists with size > 0 keeps its
+   * .part file and is listed in `verifiablePartials` so the caller can re-verify
+   * and promote it. The job is still reset to pending. Default false.
+   */
+  keepVerifiableParts?: boolean;
+  /** Unjournaled .part files younger than this are left alone. Default 10 minutes. */
+  orphanMinAgeMs?: number;
+}
 
 export interface RecoveryReport {
   stalePartFilesRemoved: string[];
   jobsRequeued: string[];
   missingOutputsRequeued: string[];
+  /** PIDs that were verified as ours and are now gone. */
   orphanedFfmpegPidsTerminated: number[];
+  /** Journal PIDs not signalled (reused PID, unsupported platform, invalid). */
+  pidsSkipped: { pid: number; reason: string }[];
+  /** PIDs that were ours but survived SIGKILL; the job was left untouched. */
+  pidsStillRunning: number[];
+  /** Failed jobs left failed because attempts >= maxAttempts. */
+  jobsExhausted: string[];
+  /** Jobs in 'verifying' with a non-empty .part kept for re-verification. */
+  verifiablePartials: { jobId: string; partPath: string }[];
 }
 
+export type TerminateOutcome = "gone" | "terminated" | "survived";
+
+const sleep = (ms: number): Promise<void> => new Promise((res) => setTimeout(res, ms));
+
 /**
- * Send SIGTERM to a PID, wait briefly, then SIGKILL if still alive.
- * Returns true if the process was (or is believed to be) terminated.
+ * SIGTERM, wait up to 5s, SIGKILL, wait up to 2s. Reports the true outcome:
+ * "survived" means the process is still alive afterwards. Refuses pid <= 1.
  */
-async function terminatePid(pid: number): Promise<boolean> {
+export async function terminatePid(pid: number): Promise<TerminateOutcome> {
+  if (!isSignalablePid(pid)) return "survived";
+  if (!isPidAlive(pid)) return "gone";
   try {
-    // Check if process exists (signal 0 = existence check, no signal sent)
-    try {
-      process.kill(pid, 0);
-    } catch {
-      // Process already gone
-      return true;
-    }
+    process.kill(pid, "SIGTERM");
+  } catch {
+    /* may have vanished or be unsignalable; re-checked below */
+  }
+  for (let i = 0; i < 50; i++) {
+    await sleep(100);
+    if (!isPidAlive(pid)) return "terminated";
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    /* ignore */
+  }
+  for (let i = 0; i < 20; i++) {
+    await sleep(100);
+    if (!isPidAlive(pid)) return "terminated";
+  }
+  return "survived";
+}
 
-    // Send SIGTERM
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      /* process may have vanished between check and kill */
-    }
-
-    // Wait up to 5 seconds for it to exit
-    for (let i = 0; i < 50; i++) {
-      await new Promise((res) => setTimeout(res, 100));
-      try {
-        process.kill(pid, 0);
-        // still alive
-      } catch {
-        return true; // gone
-      }
-    }
-
-    // Force kill
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* ignore */
-    }
+async function tryUnlink(path: string): Promise<boolean> {
+  try {
+    await unlink(path);
     return true;
   } catch {
     return false;
   }
 }
 
-/**
- * Best-effort scan for ffmpeg processes that are not tracked in the journal
- * (e.g. the tool crashed before recording the PID). Uses `pgrep ffmpeg` on
- * Linux; returns an empty list if pgrep is unavailable.
- */
-async function scanOrphanedFfmpegPids(): Promise<number[]> {
+function isInside(root: string, candidate: string): boolean {
+  const r = resolve(root);
+  const c = resolve(candidate);
+  return c === r || c.startsWith(r.endsWith(sep) ? r : r + sep);
+}
+
+async function fileSize(path: string): Promise<number | null> {
   try {
-    const result = await execa("pgrep", ["ffmpeg"], { reject: false });
-    if (result.exitCode !== 0 || !result.stdout) {
-      return [];
-    }
-    return result.stdout
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map(Number)
-      .filter((n) => Number.isFinite(n));
+    return (await stat(path)).size;
   } catch {
-    return [];
+    return null;
   }
 }
 
 export async function recoverFolder(
   store: JournalStore,
   rootPath: string,
+  options: RecoveryOptions = {},
 ): Promise<RecoveryReport> {
+  const maxAttempts = options.maxAttempts ?? 3;
   const report: RecoveryReport = {
     stalePartFilesRemoved: [],
     jobsRequeued: [],
     missingOutputsRequeued: [],
     orphanedFfmpegPidsTerminated: [],
+    pidsSkipped: [],
+    pidsStillRunning: [],
+    jobsExhausted: [],
+    verifiablePartials: [],
   };
 
   const jobs = store.getJobsForRoot(rootPath);
+  /** .part paths of this root known from the journal, safe to delete once the job is not running. */
+  const knownParts = new Set<string>();
+  /** .part paths we must not touch (still-running or kept for verification). */
+  const protectedParts = new Set<string>();
 
-  const knownPids = new Set<number>();
-  for (const job of jobs) {
-    if (job.ffmpegPid) {
-      knownPids.add(job.ffmpegPid);
-    }
-  }
+  const removePart = async (partPath: string): Promise<void> => {
+    if (!isInside(rootPath, partPath)) return;
+    if (await tryUnlink(partPath)) report.stalePartFilesRemoved.push(partPath);
+  };
+
+  const requeue = (job: Job): void => {
+    store.resetJobToPending(job.id);
+    report.jobsRequeued.push(job.sourcePath);
+  };
 
   for (const job of jobs) {
     const partPath = `${job.outputPath}.part`;
+    knownParts.add(partPath);
 
-    // Terminate any tracked ffmpeg PID still running for a job that was
-    // mid-encode when the tool was killed (kill -9 leaves the child orphaned).
-    if ((job.state === "encoding" || job.state === "verifying") && job.ffmpegPid) {
-      const terminated = await terminatePid(job.ffmpegPid);
-      if (terminated) {
-        report.orphanedFfmpegPidsTerminated.push(job.ffmpegPid);
-      }
-    }
-
-    // 1. Crash recovery: job was actively encoding or verifying when killed
-    if (job.state === "encoding" || job.state === "verifying") {
-      try {
-        await unlink(partPath);
-        report.stalePartFilesRemoved.push(partPath);
-      } catch {
-        // .part file may not exist yet if killed very early
-      }
-      store.resetJobToPending(job.id);
-      report.jobsRequeued.push(job.sourcePath);
-      continue;
-    }
-
-    // 2. Interrupted recovery: job was stopped cleanly by SIGINT / SIGTERM
-    if (job.state === "interrupted") {
-      try {
-        await unlink(partPath);
-        report.stalePartFilesRemoved.push(partPath);
-      } catch {
-        /* ignore */
-      }
-      store.resetJobToPending(job.id);
-      report.jobsRequeued.push(job.sourcePath);
-      continue;
-    }
-
-    // 3. Deleted output recovery: job was 'done', but output was deleted
-    if (job.state === "done") {
-      let outputValid = false;
-      try {
-        const outStat = await stat(job.outputPath);
-        if (outStat.size > 0) {
-          outputValid = true;
+    switch (job.state) {
+      case "encoding":
+      case "verifying": {
+        if (job.ffmpegPid !== undefined) {
+          const identity = verifyFfmpegIdentity(job.ffmpegPid, partPath, job.ffmpegPidStart);
+          if (identity === "match") {
+            const outcome = await terminatePid(job.ffmpegPid);
+            if (outcome === "survived") {
+              // Still writing the .part: leave the job and file alone.
+              report.pidsStillRunning.push(job.ffmpegPid);
+              protectedParts.add(partPath);
+              continue;
+            }
+            report.orphanedFfmpegPidsTerminated.push(job.ffmpegPid);
+          } else if (identity !== "gone") {
+            report.pidsSkipped.push({
+              pid: job.ffmpegPid,
+              reason:
+                identity === "unsupported"
+                  ? "process identity cannot be verified on this platform"
+                  : "pid does not belong to this job's ffmpeg",
+            });
+          }
         }
-      } catch {
-        outputValid = false;
+
+        if (options.keepVerifiableParts === true && job.state === "verifying") {
+          const size = await fileSize(partPath);
+          if (size !== null && size > 0) {
+            report.verifiablePartials.push({ jobId: job.id, partPath });
+            protectedParts.add(partPath);
+            requeue(job);
+            continue;
+          }
+        }
+        await removePart(partPath);
+        requeue(job);
+        break;
       }
 
-      if (!outputValid) {
-        store.resetJobToPending(job.id);
-        report.missingOutputsRequeued.push(job.sourcePath);
-      }
-      continue;
-    }
+      case "interrupted":
+        await removePart(partPath);
+        requeue(job);
+        break;
 
-    // 4. Failed job recovery: reset to pending so retry run can re-encode
-    if (job.state === "failed") {
-      try {
-        await unlink(partPath);
-        report.stalePartFilesRemoved.push(partPath);
-      } catch {
-        /* ignore */
+      case "failed":
+        await removePart(partPath);
+        if (job.attempts < maxAttempts) {
+          requeue(job);
+        } else {
+          report.jobsExhausted.push(job.sourcePath);
+        }
+        break;
+
+      case "done": {
+        // A finished job has no live ffmpeg; any recorded PID is ignored.
+        const size = await fileSize(job.outputPath);
+        const sizeOk =
+          size !== null && size > 0 && (job.outputSize == null || job.outputSize === size);
+        if (!sizeOk) {
+          store.resetJobToPending(job.id);
+          report.missingOutputsRequeued.push(job.sourcePath);
+        }
+        await removePart(partPath);
+        break;
       }
-      store.resetJobToPending(job.id);
-      report.jobsRequeued.push(job.sourcePath);
-      continue;
+
+      default:
+        // pending / skipped: a leftover .part is not backed by a running job.
+        await removePart(partPath);
+        break;
     }
   }
 
-  // 5. Best-effort: kill ffmpeg processes not tracked by any job (true orphans)
-  const orphanPids = await scanOrphanedFfmpegPids();
-  for (const pid of orphanPids) {
-    if (knownPids.has(pid)) continue; // already handled above
-    const terminated = await terminatePid(pid);
-    if (terminated) {
-      report.orphanedFfmpegPidsTerminated.push(pid);
-    }
-  }
-
-  // 6. Clean up any remaining orphaned .part files in known output folders
-  await cleanOrphanedParts(rootPath, report);
+  await cleanOrphanedParts(rootPath, report, {
+    knownParts,
+    protectedParts,
+    minAgeMs: options.orphanMinAgeMs ?? 10 * 60 * 1000,
+  });
 
   return report;
 }
 
-/**
- * Scan for any .part files in Prestron-Encoded directories under rootPath
- * that may not correspond to recorded jobs.
- */
-async function cleanOrphanedParts(dir: string, report: RecoveryReport): Promise<void> {
+interface SweepContext {
+  knownParts: Set<string>;
+  protectedParts: Set<string>;
+  minAgeMs: number;
+}
+
+/** Best effort: is any process holding this file open? Linux only. */
+function isHeldOpen(path: string): boolean {
+  if (!procIdentitySupported()) return false;
+  let pids: string[];
   try {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === "Prestron-Encoded") {
-          try {
-            const encodedEntries = await readdir(fullPath);
-            for (const f of encodedEntries) {
-              if (f.endsWith(".part")) {
-                const partFile = join(fullPath, f);
-                try {
-                  await unlink(partFile);
-                  if (!report.stalePartFilesRemoved.includes(partFile)) {
-                    report.stalePartFilesRemoved.push(partFile);
-                  }
-                } catch {
-                  /* ignore */
-                }
-              }
-            }
-          } catch {
-            /* ignore */
-          }
-        } else {
-          await cleanOrphanedParts(fullPath, report);
-        }
+    pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n));
+  } catch {
+    return false;
+  }
+  for (const pid of pids) {
+    let fds: string[];
+    try {
+      fds = readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        if (readlinkSync(`/proc/${pid}/fd/${fd}`) === path) return true;
+      } catch {
+        /* fd closed or unreadable */
       }
     }
-  } catch {
-    /* ignore unreadable dirs */
   }
+  return false;
+}
+
+/**
+ * Remove leftover .part files under rootPath's Prestron-Encoded directories.
+ * Journal-known, non-running parts are removed; unknown ones only when older
+ * than minAgeMs, not held open, and no other live instance holds this root's lock.
+ */
+async function cleanOrphanedParts(
+  root: string,
+  report: RecoveryReport,
+  ctx: SweepContext,
+): Promise<void> {
+  let otherInstance: boolean;
+  try {
+    otherInstance = getLockHolderPid(root) !== null;
+  } catch {
+    otherInstance = true; // cannot tell: be conservative
+  }
+  if (otherInstance) return;
+
+  const walk = async (dir: string, inEncoded: boolean): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, inEncoded || entry.name === "Prestron-Encoded");
+        continue;
+      }
+      if (!inEncoded || !entry.isFile() || !entry.name.endsWith(".part")) continue;
+      if (ctx.protectedParts.has(full) || report.stalePartFilesRemoved.includes(full)) continue;
+      if (!ctx.knownParts.has(full)) {
+        try {
+          const st = await stat(full);
+          if (Date.now() - st.mtimeMs < ctx.minAgeMs) continue;
+        } catch {
+          continue;
+        }
+        if (isHeldOpen(full)) continue;
+      }
+      if (await tryUnlink(full)) report.stalePartFilesRemoved.push(full);
+    }
+  };
+
+  await walk(root, false);
 }

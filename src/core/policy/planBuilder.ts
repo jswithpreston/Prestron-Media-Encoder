@@ -5,13 +5,15 @@
  * that fully describes what ffmpeg will do. --dry-run simply prints this plan.
  */
 
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { FfmpegCapabilities } from "../ffmpeg/capabilities.js";
 import type { MediaInfo } from "../probe/index.js";
 import type { ClassificationResult } from "../classifier/index.js";
 import type { ParsedEpisode } from "../scanner/episodeParser.js";
-import { buildOutputName } from "../naming/index.js";
-import { type Profile, type ProfileName, PROFILES } from "./profiles.js";
+import { buildOutputName, appendToStem } from "../naming/index.js";
+import { lookupCompressionRatio } from "../estimation/heuristics.js";
+import { type Profile, type ProfileName, PROFILES, PRESETS } from "./profiles.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -30,6 +32,12 @@ export interface PlanOptions {
   dryRun?: boolean | undefined;
   episode?: ParsedEpisode | null | undefined;
   namingTemplate?: string | undefined;
+  /**
+   * What to do with attached cover art (default "copy"). Matroska has no attached_pic
+   * disposition for stream-copied pictures, so a copied cover appears as an extra
+   * 1-frame video track; use "drop" to omit it.
+   */
+  coverArt?: "copy" | "drop" | undefined;
 }
 
 export interface EncodePlan {
@@ -46,6 +54,44 @@ export interface EncodePlan {
   fpsModeValue: "passthrough";
   brandingEnabled: boolean;
   estimatedOutputDir: string;
+  /** Per-subtitle-stream decisions (copy / convert to srt / drop). Absent = copy all (`-map 0:s?`). */
+  subtitleActions?: SubtitleAction[] | undefined;
+  /** Source streams that cannot be carried into Matroska and are omitted. */
+  droppedStreams?: DroppedStream[] | undefined;
+  /** Non-primary video-typed streams (cover art, extra video) copied verbatim. */
+  copyVideoStreams?: CopyVideoStream[] | undefined;
+  /** Extra video-encoder args (colour signalling for HDR), inserted after the codec args. */
+  extraVideoArgs?: string[] | undefined;
+  /** Metadata tags the source already has — branding must not overwrite them. */
+  brandingSkipTags?: BrandingTag[] | undefined;
+  /** Number of subtitle streams the output is expected to contain. */
+  expectedSubtitleCount?: number | undefined;
+  /** Number of attachment streams (fonts etc.) the output is expected to contain. */
+  expectedAttachmentCount?: number | undefined;
+}
+
+export type BrandingTag = "comment" | "encoding_tool";
+
+export interface SubtitleAction {
+  /** Source stream index. */
+  sourceIndex: number;
+  codec: string;
+  action: "copy" | "convert" | "drop";
+  /** Output subtitle codec for `convert` (e.g. "srt"). */
+  outputCodec?: string | undefined;
+}
+
+export interface DroppedStream {
+  index: number;
+  type: "subtitle" | "video" | "other";
+  codec: string;
+  reason: string;
+}
+
+export interface CopyVideoStream {
+  index: number;
+  /** Keep `-disposition attached_pic` on the copied stream. */
+  attachedPic: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -53,6 +99,114 @@ export interface EncodePlan {
 // ---------------------------------------------------------------------------
 
 const COPY_CODECS = new Set(["hevc", "h265", "av1", "vp9"]);
+
+/** Text subtitle codecs that Matroska cannot store as-is; converted to SRT. */
+const SUBTITLE_CONVERT_TO_SRT = new Set([
+  "mov_text",
+  "tx3g",
+  "text",
+  "microdvd",
+  "subviewer",
+  "subviewer1",
+  "sami",
+  "realtext",
+  "jacosub",
+  "stl",
+  "mpl2",
+  "pjs",
+  "vplayer",
+]);
+
+/** Subtitle codecs that cannot be muxed into Matroska at all; dropped with a warning. */
+const SUBTITLE_UNSUPPORTED_IN_MKV = new Set([
+  "dvb_teletext",
+  "dvb_subtitle",
+  "arib_caption",
+  "eia_608",
+  "xsub",
+  "unknown",
+]);
+
+/** Decide what to do with each subtitle stream for a Matroska output. */
+export function planSubtitles(mediaInfo: MediaInfo): {
+  actions: SubtitleAction[];
+  dropped: DroppedStream[];
+  warnings: string[];
+} {
+  const actions: SubtitleAction[] = [];
+  const dropped: DroppedStream[] = [];
+  const warnings: string[] = [];
+  for (const sub of mediaInfo.subtitles) {
+    const codec = sub.codec.toLowerCase();
+    if (SUBTITLE_UNSUPPORTED_IN_MKV.has(codec)) {
+      const reason = `subtitle codec '${sub.codec}' cannot be stored in Matroska`;
+      actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "drop" });
+      dropped.push({ index: sub.index, type: "subtitle", codec: sub.codec, reason });
+      warnings.push(
+        `Dropping subtitle stream #${String(sub.index)}${sub.language ? ` (${sub.language})` : ""}: ${reason}.`,
+      );
+    } else if (SUBTITLE_CONVERT_TO_SRT.has(codec)) {
+      actions.push({
+        sourceIndex: sub.index,
+        codec: sub.codec,
+        action: "convert",
+        outputCodec: "srt",
+      });
+      warnings.push(
+        `Subtitle stream #${String(sub.index)} (${sub.codec}) will be converted to SRT (styling may be lost).`,
+      );
+    } else {
+      actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "copy" });
+    }
+  }
+  return { actions, dropped, warnings };
+}
+
+/** Pick the 10-bit pixel format family matching the source chroma subsampling. */
+export function chooseOutputPixFmt(srcPixFmt: string): Profile["pixFmt"] {
+  const f = srcPixFmt.toLowerCase();
+  if (f.includes("444") || f.startsWith("gbr")) return "yuv444p10le";
+  if (f.includes("422")) return "yuv422p10le";
+  return "yuv420p10le";
+}
+
+/**
+ * Assert that `file` resolves to a location strictly inside `dir`.
+ * @throws Error when the path escapes the directory (path traversal guard).
+ */
+export function assertInsideDir(dir: string, file: string): void {
+  const rel = relative(resolve(dir), resolve(file));
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`Refusing output path outside the output directory: ${file}`);
+  }
+}
+
+/**
+ * Make output file names unique across a batch. Plans whose `outputFile`
+ * collides (case-insensitively) get a short hash of their source path appended
+ * to the file stem; every colliding plan is renamed so the result does not
+ * depend on ordering. Returns new plan objects; inputs are not mutated.
+ */
+export function disambiguateOutputs<T extends EncodePlan>(plans: T[]): T[] {
+  const keyOf = (p: EncodePlan): string => p.outputFile.toLowerCase();
+  const counts = new Map<string, number>();
+  for (const p of plans) counts.set(keyOf(p), (counts.get(keyOf(p)) ?? 0) + 1);
+
+  const used = new Set<string>();
+  const out = plans.map((p) => {
+    if ((counts.get(keyOf(p)) ?? 0) < 2) return p;
+    const hash = createHash("sha1").update(resolve(p.sourceFile)).digest("hex").slice(0, 6);
+    const dir = dirname(p.outputFile);
+    const name = p.outputFile.slice(dir.length + 1);
+    let candidate = join(dir, appendToStem(name, ` [${hash}]`));
+    for (let i = 2; used.has(candidate.toLowerCase()); i++) {
+      candidate = join(dir, appendToStem(name, ` [${hash}-${String(i)}]`));
+    }
+    used.add(candidate.toLowerCase());
+    return { ...p, outputFile: candidate, partFile: `${candidate}.part` };
+  });
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Plan builder
@@ -103,30 +257,36 @@ export function buildPlan(
   let profile: Profile = { ...PROFILES[profileName] };
 
   if (options?.crfOverride !== undefined) {
-    profile = { ...profile, crf: options.crfOverride };
-    reasons.push(`CRF overridden to ${String(options.crfOverride)}`);
+    const crf = options.crfOverride;
+    if (Number.isInteger(crf) && crf >= 0 && crf <= 51) {
+      profile = { ...profile, crf };
+      reasons.push(`CRF overridden to ${String(crf)}`);
+    } else {
+      warnings.push(
+        `Invalid CRF override '${String(crf)}' (must be an integer 0-51) ignored; using ${String(profile.crf)}`,
+      );
+    }
   }
   if (options?.presetOverride !== undefined) {
-    // Validate preset name; ignore unknown values silently with a warning
-    const validPreset = [
-      "ultrafast",
-      "superfast",
-      "veryfast",
-      "faster",
-      "fast",
-      "medium",
-      "slow",
-      "slower",
-      "veryslow",
-    ].includes(options.presetOverride);
-    if (validPreset) {
-      profile = { ...profile, preset: options.presetOverride as Profile["preset"] };
-      reasons.push(`Preset overridden to ${options.presetOverride}`);
+    const preset = (PRESETS as readonly string[]).find((p) => p === options.presetOverride);
+    if (preset) {
+      profile = { ...profile, preset: preset as Profile["preset"] };
+      reasons.push(`Preset overridden to ${preset}`);
     } else {
       warnings.push(
         `Unknown preset '${options.presetOverride}' ignored; using '${profile.preset}'`,
       );
     }
+  }
+
+  // Keep the source chroma family (4:2:2 / 4:4:4) instead of silently downsampling
+  const pixFmt = chooseOutputPixFmt(mediaInfo.video.pixFmt);
+  let pixFmtWarning: string | undefined;
+  if (pixFmt !== profile.pixFmt) {
+    profile = { ...profile, pixFmt };
+    pixFmtWarning =
+      `Source chroma is ${pixFmt.includes("444") ? "4:4:4" : "4:2:2"} — keeping it (${pixFmt}); ` +
+      "output may not play on hardware decoders that only support 4:2:0.";
   }
 
   // --- Video action ---
@@ -139,16 +299,112 @@ export function buildPlan(
     );
   }
 
-  // --- Warnings ---
-  if (mediaInfo.video.isHdr) {
+  if (pixFmtWarning && videoAction === "encode") warnings.push(pixFmtWarning);
+
+  // --- HDR / Dolby Vision ---
+  const video = mediaInfo.video;
+  let extraVideoArgs: string[] | undefined;
+  if (video.isDolbyVision) {
+    const dvp = video.doviProfile;
+    if (dvp === 5) {
+      if (videoAction === "encode") {
+        videoAction = "copy";
+        reasons.push(
+          "Dolby Vision profile 5 has no HDR10 base layer — re-encoding would produce wrong colours; copying video stream",
+        );
+      }
+      warnings.push(
+        "Dolby Vision profile 5 source: video is copied unchanged (no HDR10/SDR fallback exists for re-encoding).",
+      );
+    } else if (videoAction === "encode") {
+      warnings.push(
+        `Dolby Vision${dvp !== undefined ? ` profile ${String(dvp)}` : ""} source: libx265 DROPS the Dolby Vision RPU/enhancement layer. ` +
+          "The output will play as HDR10 (base layer) only" +
+          (dvp === 7 ? "; profile 7 dual-layer enhancement data is lost." : ".") +
+          " Use copy (do not re-encode) to keep Dolby Vision.",
+      );
+    }
+  }
+  if (video.isHdr10Plus && videoAction === "encode") {
     warnings.push(
-      "HDR source: color signaling (transfer, primaries, space) is preserved, " +
-        "but HDR10 static metadata and Dolby Vision are not re-injected in v1.",
+      "HDR10+ dynamic metadata detected: it is not preserved by the x265 encode (static HDR10 metadata only).",
     );
   }
-  if (mediaInfo.video.isVfr) {
+  if (videoAction === "encode" && video.isHdr) {
+    const hdrParams: string[] = [];
+    if (video.colorTransfer === "smpte2084") {
+      hdrParams.push("hdr10=1", "hdr10-opt=1", "repeat-headers=1");
+      if (video.masteringDisplay) hdrParams.push(`master-display=${video.masteringDisplay}`);
+      if (video.maxCll) hdrParams.push(`max-cll=${video.maxCll}`);
+    }
+    if (hdrParams.length > 0) {
+      const base = profile.x265Params ? `${profile.x265Params}:` : "";
+      profile = { ...profile, x265Params: base + hdrParams.join(":") };
+    }
+    const colorArgs: string[] = [];
+    if (video.colorPrimaries) colorArgs.push("-color_primaries", video.colorPrimaries);
+    if (video.colorTransfer) colorArgs.push("-color_trc", video.colorTransfer);
+    if (video.colorSpace) colorArgs.push("-colorspace", video.colorSpace);
+    if (colorArgs.length > 0) extraVideoArgs = colorArgs;
+    if (video.colorTransfer !== "smpte2084") {
+      warnings.push(
+        `HDR source (${video.hdrFormat ?? "unknown transfer"}): colour tags are passed to the encoder, ` +
+          "but no HDR10 static metadata is generated for this transfer.",
+      );
+    } else if (!video.masteringDisplay) {
+      warnings.push(
+        "HDR10 source has no mastering-display metadata; output will carry colour signalling only (no master-display/max-cll).",
+      );
+    } else {
+      reasons.push(
+        `HDR10 static metadata re-injected (master-display${video.maxCll ? ", max-cll" : ""})`,
+      );
+    }
+  }
+
+  if (video.isVfr) {
     warnings.push("Variable frame rate (VFR) source: using passthrough timestamps.");
   }
+  if (video.fieldOrder === "interlaced" && videoAction === "encode") {
+    warnings.push(
+      "Interlaced source: video is re-encoded as-is (not deinterlaced); expect combing artifacts on progressive displays.",
+    );
+  }
+  if (video.rotation && video.rotation % 360 !== 0 && videoAction === "encode") {
+    warnings.push(
+      `Source has a ${String(video.rotation)} degree rotation flag; ffmpeg applies it while encoding (output dimensions may be swapped).`,
+    );
+  }
+  if (videoAction === "encode" && video.bpp > 0) {
+    const ratio = lookupCompressionRatio(video.codec, video.bpp, profile.name, profile.crf);
+    if (ratio.likelyRatio >= 1) {
+      warnings.push(
+        "Estimated output is not smaller than the source (already efficiently compressed); consider skipping this file.",
+      );
+    }
+  }
+
+  // --- Streams: subtitles, cover art, extra video ---
+  const subPlan = planSubtitles(mediaInfo);
+  warnings.push(...subPlan.warnings);
+  const droppedStreams: DroppedStream[] = [...subPlan.dropped];
+  const copyVideoStreams: CopyVideoStream[] = [
+    ...(options?.coverArt === "drop" ? [] : (mediaInfo.coverArt ?? [])).map((c) => ({
+      index: c.index,
+      attachedPic: true,
+    })),
+    ...(mediaInfo.extraVideoStreams ?? []).map((v) => ({ index: v.index, attachedPic: false })),
+  ];
+  if ((mediaInfo.extraVideoStreams ?? []).length > 0) {
+    warnings.push(
+      `${String(mediaInfo.extraVideoStreams?.length)} additional video stream(s) will be copied without re-encoding.`,
+    );
+  }
+
+  const srcTags = Object.keys(mediaInfo.tags).map((k) => k.toLowerCase());
+  const brandingSkipTags: BrandingTag[] = [];
+  if (srcTags.includes("comment")) brandingSkipTags.push("comment");
+  if (srcTags.includes("encoding_tool")) brandingSkipTags.push("encoding_tool");
 
   // Propagate reasons from classifier
   reasons.push(...classification.reasons);
@@ -164,6 +420,8 @@ export function buildPlan(
   });
   const outputFile = join(outputDir, outputName);
   const partFile = `${outputFile}.part`;
+  assertInsideDir(outputDir, outputFile);
+  assertInsideDir(outputDir, partFile);
 
   return {
     sourceFile: mediaInfo.path,
@@ -177,5 +435,13 @@ export function buildPlan(
     fpsModeValue: caps.fpsModeValue,
     brandingEnabled: options?.brandingEnabled ?? true,
     estimatedOutputDir: outputDir,
+    subtitleActions: subPlan.actions,
+    droppedStreams,
+    copyVideoStreams,
+    ...(extraVideoArgs ? { extraVideoArgs } : {}),
+    brandingSkipTags,
+    expectedSubtitleCount: subPlan.actions.filter((a) => a.action !== "drop").length,
+    // Fonts etc. stay attachments; copied cover art becomes an extra video track in Matroska.
+    expectedAttachmentCount: mediaInfo.attachmentCount,
   };
 }

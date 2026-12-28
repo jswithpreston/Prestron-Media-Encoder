@@ -39,6 +39,12 @@ export interface Job {
   outputSize?: number;
   /** PID of the ffmpeg child process while this job is encoding (set at runtime). */
   ffmpegPid?: number;
+  /** Process start time token recorded with ffmpegPid (guards against PID reuse). */
+  ffmpegPidStart?: string;
+  /** Last reported encode progress, 0-100. */
+  progressPct?: number;
+  /** Unix ms of the last progress update. */
+  lastProgressAt?: number;
 }
 
 export interface EncodeHistoryRecord {
@@ -90,8 +96,19 @@ export interface JournalStore {
   /** Find the most recent job record for a given source file path. */
   findJobBySourcePath(sourcePath: string): Job | undefined;
 
-  /** Reset an interrupted, crashed, or missing-output job back to pending state. */
+  /**
+   * Reset an interrupted, crashed, failed or missing-output job back to pending.
+   * State-guarded: a no-op unless the job is failed/interrupted/encoding/verifying/done.
+   * Increments attempts and clears error, started_at, finished_at, output_size,
+   * ffmpeg_pid and progress.
+   */
   resetJobToPending(id: string): void;
+
+  /** Persist encode progress for resume/ETA display. Optional capability. */
+  updateJobProgress?(id: string, progressPct: number, at?: number): void;
+
+  /** Non-fatal problems detected while opening the store (e.g. WAL unavailable). */
+  readonly warnings?: readonly string[];
 
   /**
    * Atomically transition a job's state.

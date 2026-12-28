@@ -11,7 +11,7 @@
  *   - Opt-in deep interlace check via ffmpeg idet filter (--deep).
  */
 
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import {
   FfprobeOutputSchema,
   VideoStreamSchema,
@@ -69,6 +69,26 @@ export interface VideoInfo {
   rotation?: number | undefined;
   /** Bits per pixel per frame (primary compression density metric). */
   bpp: number;
+  /** Dolby Vision profile number (e.g. 5, 7, 8) when a DOVI configuration record is present. */
+  doviProfile?: number | undefined;
+  /** Dolby Vision level from the DOVI configuration record. */
+  doviLevel?: number | undefined;
+  /** dv_bl_signal_compatibility_id (1 = HDR10 base layer, 2 = SDR, 4 = HLG, 0 = none). */
+  doviBlCompatibilityId?: number | undefined;
+  /** True when HDR10+ (SMPTE 2094-40) dynamic metadata is present. */
+  isHdr10Plus?: boolean | undefined;
+  /** x265-formatted `master-display` string derived from mastering display side data. */
+  masteringDisplay?: string | undefined;
+  /** x265-formatted `max-cll` string ("maxCLL,maxFALL") derived from content light level side data. */
+  maxCll?: string | undefined;
+}
+
+/** Reference to a non-primary video-typed stream (cover art or extra video). */
+export interface VideoStreamRef {
+  index: number;
+  codec: string;
+  /** True when disposition.attached_pic === 1 (cover art, not real video). */
+  attachedPic: boolean;
 }
 
 export interface AudioInfo {
@@ -127,6 +147,12 @@ export interface MediaInfo {
   encoderTag?: string | undefined;
   /** Non-video bytes: audio + subs + attachments + overhead (does not shrink on video encode). */
   nonVideoSizeBytes: number;
+  /** Source stream index of the primary (real) video stream. */
+  videoStreamIndex?: number | undefined;
+  /** Cover art streams (video-typed streams with disposition.attached_pic === 1). */
+  coverArt?: VideoStreamRef[] | undefined;
+  /** Additional real video streams beyond the primary one. */
+  extraVideoStreams?: VideoStreamRef[] | undefined;
 }
 
 export interface ProbeOptions {
@@ -220,6 +246,90 @@ function detectDolbyVision(vs: VideoStream): boolean {
   return false;
 }
 
+function sideDataItems(
+  vs: VideoStream,
+  match: (type: string) => boolean,
+): Record<string, unknown>[] {
+  return (vs.side_data_list ?? []).filter((item) => {
+    const raw = item["side_data_type"];
+    return typeof raw === "string" && match(raw.toLowerCase());
+  });
+}
+
+function numField(item: Record<string, unknown>, key: string): number | undefined {
+  const v = item[key];
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const f = parseFraction(v.includes("/") ? v : `${v}/1`);
+    if (!isNaN(f)) return f;
+  }
+  return undefined;
+}
+
+interface DoviInfo {
+  profile: number;
+  level?: number | undefined;
+  blCompat?: number | undefined;
+}
+
+function parseDoviConfig(vs: VideoStream): DoviInfo | undefined {
+  const items = sideDataItems(vs, (t) => t.includes("dovi configuration") || t.includes("dovi"));
+  for (const item of items) {
+    const profile = numField(item, "dv_profile");
+    if (profile !== undefined) {
+      return {
+        profile,
+        level: numField(item, "dv_level"),
+        blCompat: numField(item, "dv_bl_signal_compatibility_id"),
+      };
+    }
+  }
+  return undefined;
+}
+
+/** Build an x265 `master-display` string from "Mastering display metadata" side data. */
+export function parseMasteringDisplay(vs: VideoStream): string | undefined {
+  const [item] = sideDataItems(vs, (t) => t.includes("mastering display"));
+  if (!item) return undefined;
+  const chroma = (k: string): number | undefined => {
+    const v = numField(item, k);
+    return v === undefined ? undefined : Math.round(v * 50000);
+  };
+  const lum = (k: string): number | undefined => {
+    const v = numField(item, k);
+    return v === undefined ? undefined : Math.round(v * 10000);
+  };
+  const vals = [
+    chroma("green_x"),
+    chroma("green_y"),
+    chroma("blue_x"),
+    chroma("blue_y"),
+    chroma("red_x"),
+    chroma("red_y"),
+    chroma("white_point_x"),
+    chroma("white_point_y"),
+    lum("max_luminance"),
+    lum("min_luminance"),
+  ];
+  if (vals.some((v) => v === undefined)) return undefined;
+  const [gx, gy, bx, by, rx, ry, wx, wy, maxL, minL] = vals as number[];
+  return `G(${String(gx)},${String(gy)})B(${String(bx)},${String(by)})R(${String(rx)},${String(ry)})WP(${String(wx)},${String(wy)})L(${String(maxL)},${String(minL)})`;
+}
+
+/** Build an x265 `max-cll` string ("maxCLL,maxFALL") from "Content light level metadata". */
+export function parseContentLightLevel(vs: VideoStream): string | undefined {
+  const [item] = sideDataItems(vs, (t) => t.includes("content light level"));
+  if (!item) return undefined;
+  const maxCll = numField(item, "max_content");
+  const maxFall = numField(item, "max_average");
+  if (maxCll === undefined || maxFall === undefined) return undefined;
+  return `${String(Math.round(maxCll))},${String(Math.round(maxFall))}`;
+}
+
+function detectHdr10Plus(vs: VideoStream): boolean {
+  return sideDataItems(vs, (t) => t.includes("2094-40") || t.includes("hdr10+")).length > 0;
+}
+
 function detectRotation(vs: VideoStream): number | undefined {
   if (vs.side_data_list) {
     for (const item of vs.side_data_list) {
@@ -242,7 +352,12 @@ function classifySubtitleType(codec: string): SubtitleFormatType {
   return "unknown";
 }
 
-export function computeBpp(videoBitrateKbps: number, width: number, height: number, fps: number): number {
+export function computeBpp(
+  videoBitrateKbps: number,
+  width: number,
+  height: number,
+  fps: number,
+): number {
   if (width <= 0 || height <= 0 || fps <= 0 || videoBitrateKbps <= 0) {
     return 0;
   }
@@ -257,6 +372,20 @@ export function computeBpp(videoBitrateKbps: number, width: number, height: numb
 // ---------------------------------------------------------------------------
 
 /** Error thrown when probing fails (corrupt file, timeout, parse error). */
+/**
+ * Arguments restricting ffmpeg/ffprobe to the plain `file` protocol so a
+ * disguised playlist (HLS/concat/etc.) cannot make them open network or
+ * other protocols (SEC-L1).
+ */
+export function ffInputGuardArgs(): string[] {
+  return ["-protocol_whitelist", "file"];
+}
+
+/** Resolve an input path to an absolute path so it can never look like an option or URL. */
+export function toAbsoluteInput(filePath: string): string {
+  return resolve(filePath);
+}
+
 export class ProbeError extends Error {
   readonly filePath: string;
   readonly probeCause: unknown;
@@ -285,29 +414,37 @@ export async function probeFile(
   const args = [
     "-v",
     "error",
+    ...ffInputGuardArgs(),
     "-print_format",
     "json",
     "-show_format",
     "-show_streams",
     "-show_chapters",
-    filePath,
+    toAbsoluteInput(filePath),
   ];
 
-  // Run with timeout via Promise.race
-  const runPromise = runner.run(ffprobeBinary, args);
-  const timeoutPromise = new Promise<never>((_, reject) =>
-    setTimeout(
-      () => reject(new ProbeError(filePath, `timed out after ${String(timeoutMs)}ms`)),
-      timeoutMs,
-    ),
-  );
+  // Run with timeout via Promise.race; the timer is always cleared and the
+  // runner is told to abort the child when the timeout fires.
+  const ac = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ac.abort();
+      reject(new ProbeError(filePath, `timed out after ${String(timeoutMs)}ms`));
+    }, timeoutMs);
+  });
 
   let result: { stdout: string; stderr: string; exitCode: number };
   try {
-    result = await Promise.race([runPromise, timeoutPromise]);
+    result = await Promise.race([
+      runner.run(ffprobeBinary, args, { timeoutMs, signal: ac.signal }),
+      timeoutPromise,
+    ]);
   } catch (err) {
     if (err instanceof ProbeError) throw err;
     throw new ProbeError(filePath, "ffprobe execution failed", err);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   if (result.exitCode !== 0) {
@@ -345,10 +482,28 @@ export async function probeFile(
   const encoderTag = tags["ENCODER"] ?? tags["encoder"] ?? tags["encoded_by"] ?? tags["ENCODED_BY"];
 
   // --- Video stream ---
-  const rawVideoStream = data.streams.find((s) => s.codec_type === "video");
+  const isAttachedPic = (s: { disposition?: unknown }): boolean => {
+    const d = s.disposition as Record<string, unknown> | undefined;
+    return d?.["attached_pic"] === 1 || d?.["attached_pic"] === "1";
+  };
+  const videoStreams = data.streams.filter((s) => s.codec_type === "video");
+  const realVideo = videoStreams.filter((s) => !isAttachedPic(s as { disposition?: unknown }));
+  const rawVideoStream = realVideo[0];
   if (!rawVideoStream) {
-    throw new ProbeError(filePath, "no video stream found");
+    throw new ProbeError(
+      filePath,
+      videoStreams.length > 0 ? "no video stream found (only cover art)" : "no video stream found",
+    );
   }
+  const toRef = (s: (typeof videoStreams)[number], attachedPic: boolean): VideoStreamRef => ({
+    index: s.index,
+    codec: (s as { codec_name?: string }).codec_name ?? "unknown",
+    attachedPic,
+  });
+  const coverArt = videoStreams
+    .filter((s) => isAttachedPic(s as { disposition?: unknown }))
+    .map((s) => toRef(s, true));
+  const extraVideoStreams = realVideo.slice(1).map((s) => toRef(s, false));
   const vsResult = VideoStreamSchema.safeParse(rawVideoStream);
   if (!vsResult.success) {
     throw new ProbeError(filePath, "video stream failed schema validation");
@@ -367,21 +522,27 @@ export async function probeFile(
   // Opt-in deep interlace check via idet filter
   if (options?.deepCheck && fieldOrder === "unknown" && options.ffmpegBinary) {
     try {
-      const idetRes = await runner.run(options.ffmpegBinary, [
-        "-nostdin",
-        "-i",
-        filePath,
-        "-t",
-        "5",
-        "-filter:v",
-        "idet",
-        "-f",
-        "null",
-        "-",
-      ]);
-      const match = /Multi frame detection: TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)/i.exec(
-        idetRes.stderr,
+      const idetRes = await runner.run(
+        options.ffmpegBinary,
+        [
+          "-nostdin",
+          ...ffInputGuardArgs(),
+          "-i",
+          toAbsoluteInput(filePath),
+          "-t",
+          "5",
+          "-filter:v",
+          "idet",
+          "-f",
+          "null",
+          "-",
+        ],
+        { timeoutMs },
       );
+      const match =
+        /Multi frame detection: TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)/i.exec(
+          idetRes.stderr,
+        );
       if (match) {
         const tff = parseInt(match[1] ?? "0", 10);
         const bff = parseInt(match[2] ?? "0", 10);
@@ -398,7 +559,11 @@ export async function probeFile(
   }
 
   // HDR & Dolby Vision
-  const isDovi = detectDolbyVision(vs);
+  const dovi = parseDoviConfig(vs);
+  const isDovi = detectDolbyVision(vs) || dovi !== undefined;
+  const masteringDisplay = parseMasteringDisplay(vs);
+  const maxCll = parseContentLightLevel(vs);
+  const isHdr10Plus = detectHdr10Plus(vs);
   const isHdrTransfer = vs.color_transfer !== undefined && HDR_TRANSFERS.has(vs.color_transfer);
   const isHdr = isHdrTransfer || isDovi;
   const hdrFormat: "HDR10" | "HLG" | "Dolby Vision" | undefined = isDovi
@@ -551,6 +716,12 @@ export async function probeFile(
     isBitrateDerived,
     ...(detectRotation(vs) !== undefined ? { rotation: detectRotation(vs) } : {}),
     bpp,
+    ...(dovi !== undefined ? { doviProfile: dovi.profile } : {}),
+    ...(dovi?.level !== undefined ? { doviLevel: dovi.level } : {}),
+    ...(dovi?.blCompat !== undefined ? { doviBlCompatibilityId: dovi.blCompat } : {}),
+    ...(isHdr10Plus ? { isHdr10Plus: true } : {}),
+    ...(masteringDisplay !== undefined ? { masteringDisplay } : {}),
+    ...(maxCll !== undefined ? { maxCll } : {}),
   };
 
   // --- Chapters ---
@@ -584,5 +755,8 @@ export async function probeFile(
     tags,
     ...(encoderTag !== undefined ? { encoderTag } : {}),
     nonVideoSizeBytes,
+    videoStreamIndex: vs.index,
+    coverArt,
+    extraVideoStreams,
   };
 }

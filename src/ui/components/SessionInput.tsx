@@ -68,8 +68,8 @@ export function SessionInput({
       }
 
       // 2. 'q' quick-quit on empty input
-      if (currentValue === "" && input === "q" && !key.ctrl && !key.meta) {
-        onQuit?.();
+      if (onQuit && currentValue === "" && input === "q" && !key.ctrl && !key.meta) {
+        onQuit();
         return;
       }
 

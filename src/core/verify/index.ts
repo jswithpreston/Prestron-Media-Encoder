@@ -7,7 +7,7 @@
  */
 
 import { stat } from "node:fs/promises";
-import { probeFile, type ChapterInfo } from "../probe/index.js";
+import { probeFile, ffInputGuardArgs, toAbsoluteInput, type ChapterInfo } from "../probe/index.js";
 import type { ProcessRunner } from "../ffmpeg/capabilities.js";
 
 // ---------------------------------------------------------------------------
@@ -31,11 +31,39 @@ export interface VerifyOptions {
   sourceWidth: number;
   /** Source video height. */
   sourceHeight: number;
+  /** Source display rotation in degrees (ffmpeg autorotate may swap output dimensions). */
+  sourceRotation?: number | undefined;
+  /**
+   * Expected number of attachment streams in the output (source attachments plus
+   * cover art muxed as attachments). Checked only when provided.
+   */
+  sourceAttachmentCount?: number | undefined;
+  /** Source audio streams (in order); codec/language are compared when provided (audio is copied). */
+  sourceAudio?: { codec: string; language?: string | undefined }[] | undefined;
+  /** Source file size in bytes; output >= source yields a warning. */
+  sourceSizeBytes?: number | undefined;
+  /** Timeout for the full decode pass in ms. Default: max(10 min, 4x source duration). */
+  decodeTimeoutMs?: number | undefined;
+  /** Abort the verification (kills the decode process). */
+  signal?: AbortSignal | undefined;
 }
 
 export interface VerifyResult {
   ok: boolean;
   failedCheck?: string;
+  /** Non-fatal findings (e.g. "output-not-smaller-than-source"). */
+  warnings?: string[];
+}
+
+/** Lines of ffmpeg decode stderr that indicate a real problem (vs. harmless notices). */
+const DECODE_ERROR_RE = /error|corrupt|invalid|fail|damaged|truncated|missing|illegal|overread/i;
+
+/** True when a decode stderr blob contains at least one real error line. */
+export function hasDecodeErrors(stderr: string): boolean {
+  return stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .some((l) => l.length > 0 && DECODE_ERROR_RE.test(l));
 }
 
 // ---------------------------------------------------------------------------
@@ -55,7 +83,11 @@ export interface VerifyResult {
  *  7. Chapter count matches sourceChapterCount
  *  8. Duration within tolerance: |outDuration - srcDuration| <= max(1.5, srcDuration * 0.005)
  *  9. HDR signaling not lost when sourceIsHdr
- * 10. Decode test: ffmpeg -v error -nostdin -i <file> -f null - exits 0 with empty stderr
+ * 10. Decode test: ffmpeg -v error -nostdin -i <file> -f null - exits 0 with no real error lines
+ *
+ * Optional checks (when the corresponding VerifyOptions fields are set): rotation-aware
+ * resolution, per-stream audio codec/language, attachment count; output >= source size is
+ * reported as a warning (`warnings: ["output-not-smaller-than-source"]`), not a failure.
  */
 export async function verifyOutput(
   partFilePath: string,
@@ -87,8 +119,15 @@ export async function verifyOutput(
     return { ok: false, failedCheck: "no-video-stream" };
   }
 
-  // --- Check 4: resolution unchanged ---
-  if (outInfo.video.width !== opts.sourceWidth || outInfo.video.height !== opts.sourceHeight) {
+  // --- Check 4: resolution unchanged (rotation-aware: autorotate swaps w/h for 90/270) ---
+  const sameDims =
+    outInfo.video.width === opts.sourceWidth && outInfo.video.height === opts.sourceHeight;
+  const rot = Math.abs(opts.sourceRotation ?? 0) % 180;
+  const swappedDims =
+    rot === 90 &&
+    outInfo.video.width === opts.sourceHeight &&
+    outInfo.video.height === opts.sourceWidth;
+  if (!sameDims && !swappedDims) {
     return { ok: false, failedCheck: "resolution-mismatch" };
   }
 
@@ -97,9 +136,36 @@ export async function verifyOutput(
     return { ok: false, failedCheck: "audio-count-mismatch" };
   }
 
+  // --- Check 5b: per-stream audio codec/language (audio is always copied) ---
+  if (opts.sourceAudio) {
+    for (let i = 0; i < opts.sourceAudio.length; i++) {
+      const src = opts.sourceAudio[i];
+      const out = outInfo.audio[i];
+      if (!src || !out) continue;
+      if (src.codec !== "unknown" && out.codec !== src.codec) {
+        return { ok: false, failedCheck: "audio-codec-mismatch" };
+      }
+      if (
+        src.language &&
+        out.language &&
+        src.language.toLowerCase() !== out.language.toLowerCase()
+      ) {
+        return { ok: false, failedCheck: "audio-language-mismatch" };
+      }
+    }
+  }
+
   // --- Check 6: subtitle stream count ---
   if (outInfo.subtitles.length !== opts.sourceSubtitleCount) {
     return { ok: false, failedCheck: "subtitle-count-mismatch" };
+  }
+
+  // --- Check 6b: attachment count (fonts, cover art) ---
+  if (
+    opts.sourceAttachmentCount !== undefined &&
+    outInfo.attachmentCount !== opts.sourceAttachmentCount
+  ) {
+    return { ok: false, failedCheck: "attachment-count-mismatch" };
   }
 
   // --- Check 7: chapter count ---
@@ -129,7 +195,8 @@ export async function verifyOutput(
   const srcDur = opts.sourceDurationSecs;
   const outDur = outInfo.durationSecs;
   const tolerance = Math.max(1.5, srcDur * 0.005);
-  if (Math.abs(outDur - srcDur) > tolerance) {
+  // Unknown/zero source duration (probe could not determine it): nothing to compare against.
+  if (srcDur > 0 && Math.abs(outDur - srcDur) > tolerance) {
     return { ok: false, failedCheck: "duration-mismatch" };
   }
 
@@ -139,25 +206,45 @@ export async function verifyOutput(
   }
 
   // --- Check 10: decode test ---
+  const decodeTimeout =
+    opts.decodeTimeoutMs ?? Math.max(10 * 60_000, Math.round(srcDur * 4 * 1000));
   let decodeResult: { stdout: string; stderr: string; exitCode: number };
   try {
-    decodeResult = await runner.run(ffmpegBinary, [
-      "-v",
-      "error",
-      "-nostdin",
-      "-i",
-      partFilePath,
-      "-f",
-      "null",
-      "-",
-    ]);
+    decodeResult = await runner.run(
+      ffmpegBinary,
+      [
+        "-v",
+        "error",
+        "-nostdin",
+        ...ffInputGuardArgs(),
+        "-i",
+        toAbsoluteInput(partFilePath),
+        "-f",
+        "null",
+        "-",
+      ],
+      { timeoutMs: decodeTimeout, ...(opts.signal ? { signal: opts.signal } : {}) },
+    );
   } catch {
     return { ok: false, failedCheck: "decode-test-failed" };
   }
 
-  if (decodeResult.exitCode !== 0 || decodeResult.stderr.trim() !== "") {
+  if (decodeResult.exitCode !== 0 || hasDecodeErrors(decodeResult.stderr)) {
     return { ok: false, failedCheck: "decode-test-failed" };
   }
 
-  return { ok: true };
+  // --- Warning-level: output not smaller than the source ---
+  const warnings: string[] = [];
+  if (opts.sourceSizeBytes && opts.sourceSizeBytes > 0) {
+    try {
+      const outSize = (await stat(partFilePath)).size;
+      if (outSize >= opts.sourceSizeBytes) {
+        warnings.push("output-not-smaller-than-source");
+      }
+    } catch {
+      // ignore — file existence was already verified above
+    }
+  }
+
+  return warnings.length > 0 ? { ok: true, warnings } : { ok: true };
 }

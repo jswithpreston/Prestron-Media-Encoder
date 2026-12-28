@@ -7,6 +7,7 @@
 import { Command } from "commander";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { ExitError, EXIT_FAILURES, EXIT_USAGE } from "./errors.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
 import {
   buildReportForRoot,
@@ -30,12 +31,19 @@ export function makeReportCommand(): Command {
         const report = buildReportForRoot(store, rootPath);
 
         if (!report) {
-          console.error(`No batch found for: ${rootPath}`);
-          console.error("Run `prestron encode` first to create a batch.");
-          process.exit(1);
+          throw new ExitError(
+            EXIT_FAILURES,
+            `No batch found for: ${rootPath}\nRun \`prestron encode\` first to create a batch.`,
+          );
         }
 
         const format = options.format ?? "text";
+        if (!["text", "json", "csv"].includes(format)) {
+          throw new ExitError(
+            EXIT_USAGE,
+            `Error: --format must be text, json or csv, got "${format}".`,
+          );
+        }
         let output: string;
 
         if (format === "json") {

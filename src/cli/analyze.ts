@@ -6,7 +6,6 @@
 
 import { Command } from "commander";
 import { basename, resolve } from "node:path";
-import { execa } from "execa";
 import { scanDirectory } from "../core/scanner/index.js";
 import { probeBatch } from "../core/probe/batchProbe.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
@@ -15,18 +14,9 @@ import { buildPlan } from "../core/policy/planBuilder.js";
 import { recommend, type RecommendationResult } from "../core/recommendation/index.js";
 import { estimateSize, computeFolderSummary, type SizeEstimate } from "../core/estimation/index.js";
 import { getCapabilities } from "./getCapabilities.js";
-import { formatBytes } from "./encode.js";
-import type { ProcessRunner } from "../core/ffmpeg/capabilities.js";
-
-const ffprobeRunner: ProcessRunner = {
-  async run(binary, args) {
-    const result = await execa(binary, args, { reject: false });
-    if (result.exitCode === undefined) {
-      throw Object.assign(new Error(`${binary}: not found`), { code: "ENOENT" });
-    }
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
-  },
-};
+import { formatBytes } from "./format.js";
+import { execaRunner as ffprobeRunner } from "../platform/execaRunner.js";
+import { binariesFromCommand } from "./binaries.js";
 
 export function makeAnalyzeCommand(): Command {
   return new Command("analyze")
@@ -35,8 +25,8 @@ export function makeAnalyzeCommand(): Command {
     .option("--json", "Output structured, versioned JSON")
     .option("--detail", "Show detailed per-stream audio, subtitle, and container breakdown")
     .option("--deep", "Perform deep opt-in interlace analysis via ffmpeg idet")
-    .option("--ffprobe-path <path>", "Override ffprobe binary path", "ffprobe")
-    .option("--ffmpeg-path <path>", "Override ffmpeg binary path", "ffmpeg")
+    .option("--ffprobe-path <path>", "Override ffprobe binary path (env: PRESTRON_FFPROBE)")
+    .option("--ffmpeg-path <path>", "Override ffmpeg binary path (env: PRESTRON_FFMPEG)")
     .action(
       async (
         pathArg: string,
@@ -44,12 +34,14 @@ export function makeAnalyzeCommand(): Command {
           json?: boolean;
           detail?: boolean;
           deep?: boolean;
-          ffprobePath: string;
-          ffmpegPath: string;
+          ffprobePath?: string;
+          ffmpegPath?: string;
         },
+        command: Command,
       ) => {
         const dir = resolve(pathArg);
-        const caps = await getCapabilities(opts.ffmpegPath);
+        const bins = binariesFromCommand(command);
+        const caps = await getCapabilities(bins.ffmpegPath);
         const scanResult = await scanDirectory(dir);
 
         if (scanResult.files.length === 0) {
@@ -95,8 +87,8 @@ export function makeAnalyzeCommand(): Command {
           probeItems = await probeBatch(scanResult.files, ffprobeRunner, {
             journalStore: store,
             concurrency: 4,
-            ffprobeBinary: opts.ffprobePath,
-            ffmpegBinary: opts.ffmpegPath,
+            ffprobeBinary: bins.ffprobePath,
+            ffmpegBinary: bins.ffmpegPath,
             deepCheck: opts.deep ?? false,
             timeoutMs: 30_000,
           });
@@ -138,107 +130,107 @@ export function makeAnalyzeCommand(): Command {
             });
           }
 
-        const summary = computeFolderSummary(summaryItems);
+          const summary = computeFolderSummary(summaryItems);
 
-        if (opts.json) {
-          console.log(
-            JSON.stringify(
-              {
-                schemaVersion: 1,
-                summary,
-                files: results,
-              },
-              null,
-              2,
-            ),
-          );
-          return;
-        }
-
-        // Terminal Output
-        console.log(`\nScan & Analysis: ${dir}`);
-        console.log(
-          `Found ${String(summary.totalFiles)} file(s)  •  Total ${formatBytes(summary.totalSizeBytes)}`,
-        );
-        console.log(
-          `Recommendations: ${String(summary.encodeCount)} encode, ${String(summary.skipCount)} skip, ${String(summary.marginalCount)} marginal, ${String(summary.riskyCount)} risky`,
-        );
-
-        if (summary.encodeCount > 0) {
-          const estMin = formatBytes(summary.estimatedSavings.minBytes);
-          const estMax = formatBytes(summary.estimatedSavings.maxBytes);
-          console.log(
-            `Estimated savings: ${estMin} – ${estMax} (${String(summary.estimatedSavings.minPercent)}% – ${String(summary.estimatedSavings.maxPercent)}% of candidate size)`,
-          );
-          console.log("Note: Actual savings are measured only after encode.");
-        }
-
-        for (const r of results) {
-          console.log(`\n── ${r.file}`);
-          if (r.probeError) {
-            console.log(`   ERROR: ${r.probeError}`);
-            continue;
+          if (opts.json) {
+            console.log(
+              JSON.stringify(
+                {
+                  schemaVersion: 1,
+                  summary,
+                  files: results,
+                },
+                null,
+                2,
+              ),
+            );
+            return;
           }
 
-          if (r.mediaInfo && r.recommendation && r.estimate) {
-            const v = r.mediaInfo.video;
-            const rec = r.recommendation;
-            const est = r.estimate;
+          // Terminal Output
+          console.log(`\nScan & Analysis: ${dir}`);
+          console.log(
+            `Found ${String(summary.totalFiles)} file(s)  •  Total ${formatBytes(summary.totalSizeBytes)}`,
+          );
+          console.log(
+            `Recommendations: ${String(summary.encodeCount)} encode, ${String(summary.skipCount)} skip, ${String(summary.marginalCount)} marginal, ${String(summary.riskyCount)} risky`,
+          );
 
+          if (summary.encodeCount > 0) {
+            const estMin = formatBytes(summary.estimatedSavings.minBytes);
+            const estMax = formatBytes(summary.estimatedSavings.maxBytes);
             console.log(
-              `   ${v.codec.toUpperCase()} ${String(v.width)}x${String(v.height)} @ ${v.fps.toFixed(2)} fps (${String(v.bitDepth)}-bit ${v.pixFmt})${v.isHdr ? " [HDR]" : ""}${v.isDolbyVision ? " [Dolby Vision]" : ""}`,
+              `Estimated savings: ${estMin} – ${estMax} (${String(summary.estimatedSavings.minPercent)}% – ${String(summary.estimatedSavings.maxPercent)}% of candidate size)`,
             );
-            console.log(
-              `   Status: [${rec.label}]  (bpp: ${v.bpp.toFixed(3)}, bitrate: ${String(v.bitrateKbps)} kbps${v.isBitrateDerived ? " derived" : ""})`,
-            );
+            console.log("Note: Actual savings are measured only after encode.");
+          }
 
-            if (rec.action === "encode") {
-              const estOut = `${formatBytes(est.minBytes)} – ${formatBytes(est.maxBytes)}`;
+          for (const r of results) {
+            console.log(`\n── ${r.file}`);
+            if (r.probeError) {
+              console.log(`   ERROR: ${r.probeError}`);
+              continue;
+            }
+
+            if (r.mediaInfo && r.recommendation && r.estimate) {
+              const v = r.mediaInfo.video;
+              const rec = r.recommendation;
+              const est = r.estimate;
+
               console.log(
-                `   Est. output: ${estOut}  (est. save ${String(est.minSavingsPercent)}% – ${String(est.maxSavingsPercent)}%)`,
+                `   ${v.codec.toUpperCase()} ${String(v.width)}x${String(v.height)} @ ${v.fps.toFixed(2)} fps (${String(v.bitDepth)}-bit ${v.pixFmt})${v.isHdr ? " [HDR]" : ""}${v.isDolbyVision ? " [Dolby Vision]" : ""}`,
               );
-            }
+              console.log(
+                `   Status: [${rec.label}]  (bpp: ${v.bpp.toFixed(3)}, bitrate: ${String(v.bitrateKbps)} kbps${v.isBitrateDerived ? " derived" : ""})`,
+              );
 
-            for (const reason of rec.reasons) {
-              console.log(`   • ${reason}`);
-            }
-            for (const warning of rec.warnings) {
-              console.log(`   ⚠ ${warning}`);
-            }
+              if (rec.action === "encode") {
+                const estOut = `${formatBytes(est.minBytes)} – ${formatBytes(est.maxBytes)}`;
+                console.log(
+                  `   Est. output: ${estOut}  (est. save ${String(est.minSavingsPercent)}% – ${String(est.maxSavingsPercent)}%)`,
+                );
+              }
 
-            if (opts.detail) {
-              console.log(`   Container: ${r.mediaInfo.container}`);
-              if (r.mediaInfo.audio.length > 0) {
-                console.log("   Audio tracks:");
-                for (const a of r.mediaInfo.audio) {
-                  const lang = a.language ? `[${a.language}] ` : "";
-                  const title = a.title ? `"${a.title}" ` : "";
-                  const layout = a.channelLayout ?? `${String(a.channels)}ch`;
-                  const br = a.bitrateKbps ? ` @ ${String(a.bitrateKbps)} kbps` : "";
-                  console.log(
-                    `     #${String(a.index)}: ${lang}${a.codec.toUpperCase()} ${layout}${br} ${title}`,
-                  );
-                }
+              for (const reason of rec.reasons) {
+                console.log(`   • ${reason}`);
               }
-              if (r.mediaInfo.subtitles.length > 0) {
-                console.log("   Subtitles:");
-                for (const s of r.mediaInfo.subtitles) {
-                  const lang = s.language ? `[${s.language}] ` : "";
-                  const title = s.title ? `"${s.title}" ` : "";
-                  console.log(
-                    `     #${String(s.index)}: ${lang}${s.codec} (${s.formatType}) ${title}`,
-                  );
-                }
+              for (const warning of rec.warnings) {
+                console.log(`   ⚠ ${warning}`);
               }
-              if (r.mediaInfo.chapterCount > 0) {
-                console.log(`   Chapters: ${String(r.mediaInfo.chapterCount)}`);
+
+              if (opts.detail) {
+                console.log(`   Container: ${r.mediaInfo.container}`);
+                if (r.mediaInfo.audio.length > 0) {
+                  console.log("   Audio tracks:");
+                  for (const a of r.mediaInfo.audio) {
+                    const lang = a.language ? `[${a.language}] ` : "";
+                    const title = a.title ? `"${a.title}" ` : "";
+                    const layout = a.channelLayout ?? `${String(a.channels)}ch`;
+                    const br = a.bitrateKbps ? ` @ ${String(a.bitrateKbps)} kbps` : "";
+                    console.log(
+                      `     #${String(a.index)}: ${lang}${a.codec.toUpperCase()} ${layout}${br} ${title}`,
+                    );
+                  }
+                }
+                if (r.mediaInfo.subtitles.length > 0) {
+                  console.log("   Subtitles:");
+                  for (const s of r.mediaInfo.subtitles) {
+                    const lang = s.language ? `[${s.language}] ` : "";
+                    const title = s.title ? `"${s.title}" ` : "";
+                    console.log(
+                      `     #${String(s.index)}: ${lang}${s.codec} (${s.formatType}) ${title}`,
+                    );
+                  }
+                }
+                if (r.mediaInfo.chapterCount > 0) {
+                  console.log(`   Chapters: ${String(r.mediaInfo.chapterCount)}`);
+                }
               }
             }
           }
+        } finally {
+          store.close();
         }
-      } finally {
-        store.close();
-      }
-    },
-  );
+      },
+    );
 }

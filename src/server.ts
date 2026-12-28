@@ -10,7 +10,7 @@ import { scanDirectory } from "./core/scanner/index.js";
 import { PROFILES } from "./core/policy/profiles.js";
 
 const PORT = 3000;
-const HOST = "0.0.0.0";
+const HOST = process.env["HOST"] ?? "127.0.0.1";
 const ROOT_DIR = process.cwd();
 
 const HTML = `<!DOCTYPE html>

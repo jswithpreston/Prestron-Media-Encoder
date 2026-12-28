@@ -298,3 +298,19 @@ describe("detectCapabilities", () => {
     }
   });
 });
+
+describe("parseVersion — date-based and git builds (CORE-M12)", () => {
+  it.each([
+    "ffmpeg version 2024-05-01-git-abcdef123-full_build-www.gyan.dev Copyright",
+    "ffmpeg version git-2024-05-01-abcdef Copyright",
+    "ffmpeg version N-112244-g8a2e02028c Copyright",
+  ])("treats '%s' as modern", (line) => {
+    const v = parseVersion(line);
+    expect(v).not.toBeNull();
+    expect(v?.major).toBeGreaterThanOrEqual(7);
+  });
+
+  it("still parses release versions", () => {
+    expect(parseVersion("ffmpeg version 6.1.1 Copyright")).toMatchObject({ major: 6, minor: 1 });
+  });
+});

@@ -334,3 +334,155 @@ describe("verifyOutput — check 10: decode-test-failed", () => {
     expect(result.failedCheck).toBe("decode-test-failed");
   });
 });
+
+// ---------------------------------------------------------------------------
+// CORE-H5 / CORE-L1 / CORE-L2 / CORE-M1
+// ---------------------------------------------------------------------------
+
+describe("verifyOutput — rotated sources (CORE-H5)", () => {
+  it("accepts swapped dimensions when the source is rotated 90 degrees", async () => {
+    const part = await makePartFile("rot.mkv.part");
+    const runner = mockRunner({ probeJson: ffprobeJson({ width: 720, height: 1280 }) });
+    const result = await verifyOutput(part, runner, { ...defaultOpts, sourceRotation: -90 });
+    expect(result.ok).toBe(true);
+  });
+
+  it("still rejects swapped dimensions without rotation", async () => {
+    const part = await makePartFile("rot2.mkv.part");
+    const runner = mockRunner({ probeJson: ffprobeJson({ width: 720, height: 1280 }) });
+    const result = await verifyOutput(part, runner, defaultOpts);
+    expect(result.failedCheck).toBe("resolution-mismatch");
+  });
+
+  it("rejects swapped dimensions for a 180 degree rotation", async () => {
+    const part = await makePartFile("rot3.mkv.part");
+    const runner = mockRunner({ probeJson: ffprobeJson({ width: 720, height: 1280 }) });
+    const result = await verifyOutput(part, runner, { ...defaultOpts, sourceRotation: 180 });
+    expect(result.failedCheck).toBe("resolution-mismatch");
+  });
+});
+
+describe("verifyOutput — unknown source duration (CORE-L1)", () => {
+  it("skips the duration check when the source duration is 0", async () => {
+    const part = await makePartFile("dur0.mkv.part");
+    const runner = mockRunner({ probeJson: ffprobeJson({ durationSecs: 600 }) });
+    const result = await verifyOutput(part, runner, { ...defaultOpts, sourceDurationSecs: 0 });
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("verifyOutput — attachments and audio details (CORE-H5)", () => {
+  it("fails when the attachment count differs", async () => {
+    const part = await makePartFile("att.mkv.part");
+    const runner = mockRunner({});
+    const result = await verifyOutput(part, runner, { ...defaultOpts, sourceAttachmentCount: 3 });
+    expect(result.failedCheck).toBe("attachment-count-mismatch");
+  });
+
+  it("passes when the attachment count matches", async () => {
+    const part = await makePartFile("att2.mkv.part");
+    const result = await verifyOutput(part, mockRunner({}), {
+      ...defaultOpts,
+      sourceAttachmentCount: 0,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("fails when an audio codec differs from the copied source", async () => {
+    const part = await makePartFile("acodec.mkv.part");
+    const result = await verifyOutput(part, mockRunner({}), {
+      ...defaultOpts,
+      sourceAudio: [{ codec: "aac" }, { codec: "ac3" }],
+    });
+    expect(result.failedCheck).toBe("audio-codec-mismatch");
+  });
+
+  it("fails when an audio language differs (case-insensitive compare)", async () => {
+    const part = await makePartFile("alang.mkv.part");
+    const json = JSON.parse(ffprobeJson({})) as { streams: { codec_type: string; tags: object }[] };
+    const audio = json.streams.filter((s) => s.codec_type === "audio");
+    audio.forEach((a, i) => {
+      a.tags = { language: i === 0 ? "ENG" : "jpn" };
+    });
+    const ok = await verifyOutput(part, mockRunner({ probeJson: JSON.stringify(json) }), {
+      ...defaultOpts,
+      sourceAudio: [
+        { codec: "aac", language: "eng" },
+        { codec: "aac", language: "jpn" },
+      ],
+    });
+    expect(ok.ok).toBe(true);
+    const bad = await verifyOutput(part, mockRunner({ probeJson: JSON.stringify(json) }), {
+      ...defaultOpts,
+      sourceAudio: [
+        { codec: "aac", language: "eng" },
+        { codec: "aac", language: "fra" },
+      ],
+    });
+    expect(bad.failedCheck).toBe("audio-language-mismatch");
+  });
+});
+
+describe("verifyOutput — size guard (CORE-H5)", () => {
+  it("warns (does not fail) when output >= source size", async () => {
+    const part = await makePartFile("big.mkv.part", 2048);
+    const result = await verifyOutput(part, mockRunner({}), {
+      ...defaultOpts,
+      sourceSizeBytes: 1024,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual(["output-not-smaller-than-source"]);
+  });
+
+  it("has no warnings when the output is smaller", async () => {
+    const part = await makePartFile("small.mkv.part", 512);
+    const result = await verifyOutput(part, mockRunner({}), {
+      ...defaultOpts,
+      sourceSizeBytes: 4096,
+    });
+    expect(result).toEqual({ ok: true });
+  });
+});
+
+describe("verifyOutput — decode stderr (CORE-L2)", () => {
+  it("ignores harmless non-error stderr lines", async () => {
+    const part = await makePartFile("benign.mkv.part");
+    const result = await verifyOutput(
+      part,
+      mockRunner({ decodeStderr: "Past duration 0.999 too large\n" }),
+      defaultOpts,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it.each(["Error while decoding stream #0:0", "corrupt decoded frame", "Invalid data found"])(
+    "fails on real error line: %s",
+    async (line) => {
+      const part = await makePartFile("realerr.mkv.part");
+      const result = await verifyOutput(
+        part,
+        mockRunner({ decodeStderr: `${line}\n` }),
+        defaultOpts,
+      );
+      expect(result.failedCheck).toBe("decode-test-failed");
+    },
+  );
+
+  it("passes a timeout and signal to the decode run", async () => {
+    const part = await makePartFile("timeout.mkv.part");
+    const seen: { timeoutMs?: number | undefined; signal?: AbortSignal | undefined }[] = [];
+    const runner: ProcessRunner = {
+      run(_b, args, o) {
+        if (args[args.length - 1] === "-") {
+          seen.push(o ?? {});
+          return Promise.resolve({ stdout: "", stderr: "", exitCode: 0 });
+        }
+        return Promise.resolve({ stdout: ffprobeJson({}), stderr: "", exitCode: 0 });
+      },
+    };
+    const ac = new AbortController();
+    await verifyOutput(part, runner, { ...defaultOpts, decodeTimeoutMs: 777, signal: ac.signal });
+    expect(seen[0]?.timeoutMs).toBe(777);
+    expect(seen[0]?.signal).toBe(ac.signal);
+  });
+});

@@ -2,6 +2,8 @@
 
 > Interactive CLI tool for batch-encoding movies, TV series and anime to HEVC (H.265) using
 > FFmpeg — without ever touching your originals.
+>
+> **Status: alpha (`0.1.0-alpha.x`).** Interfaces and flags may change between releases.
 
 [![CI](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml/badge.svg)](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/prestron-media-encoder)](https://www.npmjs.com/package/prestron-media-encoder)
@@ -14,7 +16,7 @@
 ██╔═══╝ ██╔══██╗██╔══╝  ╚════██║   ██║   ██╔══██╗██║   ██║██║╚██╗██║
 ██║     ██║  ██║███████╗███████║   ██║   ██║  ██║╚██████╔╝██║ ╚████║
 ╚═╝     ╚═╝  ╚═╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝
-                  Media Encoder  v0.1.0
+                  Media Encoder  (alpha)
 ```
 
 ---
@@ -42,10 +44,13 @@
   verified, then atomically promoted.
 - **Verified outputs** — every output is checked for resolution, stream counts, chapters,
   duration, and a full decode test before being accepted.
-- **Smart resume** — interrupted batches are re-queued automatically on the next run.
+- **Resumable batches** — progress is journaled in a local SQLite database. `prestron resume`
+  re-queues interrupted or failed files, reusing the options stored with the batch; files that
+  were interrupted mid-encode are encoded again from the start (no mid-file resume).
 - **Measured savings** — only reports space saved from real, verified file sizes.
-- **Non-interactive mode** — fully scriptable with `--yes`, `--json`, `--dry-run`.
-- **Branding** — adds `Encoded by Prestoncash` to output metadata.
+- **Non-interactive mode** — scriptable with `--yes` and `--dry-run`; `--json` is available on
+  `encode --dry-run` and `analyze`.
+- **Branding** — adds `Encoded by PrestonCash` to output metadata (disable with `--no-branding` where supported).
 
 ---
 
@@ -54,8 +59,11 @@
 1. **Originals are never modified.** The tool opens source files read-only.
 2. **Outputs are atomic.** Encoding goes to `<name>.part`; only a fully verified file is renamed.
 3. **Failures are isolated.** One bad file never stops the batch.
-4. **Resume after crash.** Stale `.part` files are deleted and jobs re-queued on the next run.
-5. **Disk space is checked** before every file.
+4. **Recovery after a crash.** Stale `.part` files are deleted and interrupted jobs are marked
+   for re-queueing; run `prestron resume` (or start a new encode) to finish them.
+5. **Disk space is checked** once per run, before encoding starts: the combined size of the
+   queued sources (plus headroom) is compared with free space on each output volume. It is not
+   re-checked before every file.
 
 ---
 
@@ -63,8 +71,8 @@
 
 ### 1. Install Node.js ≥ 22
 
-Prestron requires Node.js **≥ 22** (uses the built-in `node:sqlite` module available since
-Node 22.5). The Node version shipped by `apt` on Ubuntu/Pop!_OS is usually too old — use one
+Prestron requires Node.js **≥ 22.13** (it uses the built-in `node:sqlite` module, which first
+appeared in Node 22.5 and no longer needs a flag from about 22.13; `.nvmrc` pins major 22). The Node version shipped by `apt` on Ubuntu/Pop!_OS is usually too old — use one
 of the options below instead.
 
 **Option A — nvm (recommended):**
@@ -108,7 +116,7 @@ source ~/.bashrc
 
 ```bash
 sudo apt install ffmpeg
-ffmpeg -version   # should show 4.4 or newer
+ffmpeg -version   # must be 4.4 or newer, built with libx265
 ```
 
 ### 4. Install Prestron Media Encoder
@@ -171,10 +179,13 @@ prestron scan [path]
 # Analyze files (show plan + reasons)
 prestron analyze [path] --json
 
-# Verify outputs in Prestron-Encoded/
+# Re-verify outputs in Prestron-Encoded/ against their sources
 prestron verify [path]
 
-# Resume an interrupted batch
+# Show the journal status for a folder (read-only)
+prestron status [path]
+
+# Resume an interrupted batch (uses the options stored with the batch; flags override)
 prestron resume [path]
 
 # Show a batch report
@@ -195,16 +206,20 @@ prestron profiles
 | `--overwrite`           | Re-encode even if a verified output already exists         |
 | `--force`               | Encode even if source is already HEVC/AV1/VP9              |
 | `--dry-run`             | Print plan and ffmpeg args without encoding                |
-| `--json`                | Structured JSON output (no banner)                         |
-| `--quiet`               | Suppress non-essential output                              |
-| `--no-banner`           | Skip the ASCII banner                                      |
-| `--no-mouse`            | Disable mouse support                                      |
+| `--json`                | Structured JSON output (`encode --dry-run`, `analyze`)     |
+| `--quiet`               | Only errors and the final summary (`encode`, `resume`)     |
+| `--no-banner`           | Skip the start banner (`encode`, `resume`)                 |
+| `--no-branding`         | Do not embed the "Encoded by PrestonCash" tag (`encode`)   |
+| `--no-mouse`            | Disable mouse support (interactive UI)                     |
 | `--verbose`             | Debug output                                               |
 | `--ffmpeg-path <path>`  | Override ffmpeg binary                                     |
 | `--ffprobe-path <path>` | Override ffprobe binary                                    |
-| `--redact-paths`        | Replace home dir in shareable reports                      |
-| `--version`             | Print version and exit                                     |
+| `--redact-paths`        | _Planned, not implemented yet_: redact home dir in reports |
+| `--version` / `-v`      | Print version and exit                                     |
 | `--help`                | Print help and exit                                        |
+
+Not every flag applies to every subcommand; run `prestron <command> --help` for the flags a
+command accepts. Flags marked _Planned_ are documented for the roadmap and are not available yet.
 
 ### Exit codes
 
@@ -238,17 +253,20 @@ subtitles, attachments, chapters) are copied without re-encoding.
 
 **What if ffmpeg is not installed?**
 
-The tool exits with code 3 and prints install instructions for apt/brew/winget.
+Commands that need FFmpeg print an error with install hints (apt/brew/winget). The
+documented exit code for a missing or too-old FFmpeg is 3; this is the intended behaviour, so
+report a bug if you see a different code.
 
 **What happens if I interrupt an encode (Ctrl+C or close the terminal)?**
 
-The `.part` file is deleted, the job is marked `interrupted`, and the next run re-queues and
-re-encodes it from the beginning. The original is always untouched.
+The partial `.part` file is discarded and the job is marked interrupted in the journal. Run
+`prestron resume [path]` to re-encode it from the beginning (there is no mid-file resume). The
+original is always untouched.
 
 **Can I re-run without re-encoding already-done files?**
 
-Yes. Verified outputs in `Prestron-Encoded/` are detected automatically and skipped. Pass
-`--overwrite` to force re-encoding.
+Yes. Files whose outputs are already done are skipped. Pass `--overwrite` to force
+re-encoding.
 
 **Is the source directory modified?**
 
@@ -291,7 +309,7 @@ Run `reset` to restore your terminal to a clean state.
 **Narrow terminal / layout broken**
 
 At under 70 columns, the banner collapses to a single line. Some UI elements may be
-compressed. Widen your terminal or use `--no-banner` and non-interactive mode.
+compressed. Widen your terminal or use the non-interactive subcommands (e.g. `prestron encode --quiet`).
 
 ---
 
@@ -305,4 +323,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Small PRs with a clear description are a
 
 MIT — see [LICENSE](LICENSE).
 
-> Encoded by Prestoncash
+> Encoded by PrestonCash

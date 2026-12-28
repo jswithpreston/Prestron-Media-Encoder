@@ -164,11 +164,12 @@ describe("classify — series detection", () => {
   });
 
   it("confidence is capped below 1.0 when an opposing strong signal exists", () => {
-    // SxxExx (series strong) + Japanese audio (anime strong) → series wins
-    // but confidence is penalised because of the conflicting anime signal.
+    // SxxExx (series strong) + year in parens (movie strong) → series wins
+    // but confidence is penalised because of the conflicting movie signal.
+    // (A lone Japanese audio track is no longer a strong anime signal.)
     const r = classify(
       input({
-        filePath: "/media/Show/Season 1/Silicon Valley - S01E01.mkv",
+        filePath: "/media/Show/Season 1/Silicon Valley (2014) - S01E01.mkv",
         parentDirName: "Season 1",
         mediaInfo: {
           path: "",
@@ -276,5 +277,73 @@ describe("classify — low confidence", () => {
   it("always returns non-empty reasons array", () => {
     const r = classify(input({ filePath: "/media/video.mkv" }));
     expect(r.reasons.length).toBeGreaterThan(0);
+  });
+});
+
+describe("classify — false-positive guards (CORE-M6/M7)", () => {
+  const mi = (audioLang: string, extra: object = {}) => ({
+    path: "",
+    container: "matroska",
+    durationSecs: 7200,
+    sizeBytes: 0,
+    bitrateKbps: 0,
+    video: {
+      codec: "h264",
+      pixFmt: "yuv420p",
+      bitDepth: 8 as const,
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      isVfr: false,
+      isHdr: false,
+      isDolbyVision: false,
+    },
+    audio: [{ index: 1, codec: "aac", channels: 2, language: audioLang, isDefault: false }],
+    subtitles: [],
+    attachmentCount: 0,
+    chapterCount: 0,
+    tags: {},
+    ...extra,
+  });
+
+  it("Movie.1920x1080.mkv is a movie, not a series episode", () => {
+    const r = classify(input({ filePath: "/media/Movie.1920x1080.mkv", parsedEpisode: null }));
+    expect(r.kind).toBe("movie");
+    expect(r.reasons.some((s) => s.includes("NxNN"))).toBe(false);
+  });
+
+  it("Japanese audio alone is not enough for anime", () => {
+    const r = classify(
+      input({
+        filePath: "/media/Live Action Film (2019).mkv",
+        parsedEpisode: null,
+        mediaInfo: mi("jpn"),
+      }),
+    );
+    expect(r.kind).toBe("movie");
+  });
+
+  it("language comparison is case-insensitive and corroborated by another anime signal", () => {
+    const r = classify(
+      input({
+        filePath: "/media/[Grp] Show - 07 [1080p].mkv",
+        parsedEpisode: undefined as unknown as null,
+        mediaInfo: mi("JPN"),
+      }),
+    );
+    expect(r.kind).toBe("anime");
+    expect(r.reasons.some((s) => s === "Japanese audio track detected")).toBe(true);
+  });
+
+  it("the no-season-folder movie bonus does not apply to files with a parsed episode", () => {
+    const withEp = classify(
+      input({
+        filePath: "/media/Show.S01E01.mkv",
+        parentDirName: "media",
+        parsedEpisode: { show: "Show", season: 1, episode: 1, isSpecial: false, raw: "" },
+      }),
+    );
+    expect(withEp.kind).toBe("series");
+    expect(withEp.reasons.some((s) => s.includes("No season folder"))).toBe(false);
   });
 });
