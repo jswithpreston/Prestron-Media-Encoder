@@ -8,12 +8,7 @@
 import type { ProfileName } from "../policy/profiles.js";
 
 export type RecommendationOutcome =
-  | "ENCODE"
-  | "MARGINAL"
-  | "SKIP_EFFICIENT"
-  | "RISKY"
-  | "COPY"
-  | "UNSUPPORTED";
+  "ENCODE" | "MARGINAL" | "SKIP_EFFICIENT" | "RISKY" | "COPY" | "UNSUPPORTED";
 
 export type RecommendedAction = "encode" | "copy" | "skip";
 

@@ -208,22 +208,22 @@ describe("audio plans", () => {
       audio: [{ index: 0, codec: "mp3", channels: 2, isDefault: true, isForced: false }],
     });
     const p = buildPlan(lossy, cls, caps, { audioOverride: AUDIO_RECIPES.flac });
-    expect(p.warnings.some((w) => w.includes('lossy'))).toBe(true);
+    expect(p.warnings.some((w) => w.includes("lossy"))).toBe(true);
     const p2 = buildPlan(lossy, cls, caps, { audioOverride: AUDIO_RECIPES.mp3 });
-    expect(p2.warnings.some((w) => w.includes('already mp3'))).toBe(true);
+    expect(p2.warnings.some((w) => w.includes("already mp3"))).toBe(true);
   });
 
   it("music kind on a video source extracts audio with a reason", () => {
     const p = buildPlan(videoInfo(), cls, caps, { kind: "music" });
     expect(p.mediaClass).toBe("audio");
-    expect(p.reasons.some((r) => r.includes('extracting the audio'))).toBe(true);
+    expect(p.reasons.some((r) => r.includes("extracting the audio"))).toBe(true);
     expect(buildArgs(p, caps)).toContain("-vn");
   });
 
   it("video kind on an audio-only source falls back to audio output", () => {
     const p = buildPlan(audioInfo(), cls, caps, { kind: "movie" });
     expect(p.mediaClass).toBe("audio");
-    expect(p.warnings.some((w) => w.includes('no video'))).toBe(true);
+    expect(p.warnings.some((w) => w.includes("no video"))).toBe(true);
   });
 
   it("every kind builds a plan whose args end with the part file", () => {

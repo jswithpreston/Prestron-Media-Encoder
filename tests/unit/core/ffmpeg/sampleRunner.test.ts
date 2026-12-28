@@ -98,7 +98,8 @@ describe("runSampleEncode", () => {
     mockExeca.mockResolvedValue({
       exitCode: 0,
       stdout: "",
-      stderr: "frame=  480 fps= 48 q=22.0 Lsize=    9000kB time=00:00:20.00 bitrate=3686.4kbits/s speed=2.0x",
+      stderr:
+        "frame=  480 fps= 48 q=22.0 Lsize=    9000kB time=00:00:20.00 bitrate=3686.4kbits/s speed=2.0x",
     });
     mockStat.mockResolvedValue({ size: 9_000_000 });
     mockProbeFile.mockResolvedValue({
@@ -128,9 +129,9 @@ describe("runSampleEncode", () => {
 
     const store = { recordEncodeHistory: vi.fn() } as unknown as JournalStore;
 
-    await expect(
-      runSampleEncode(baseMediaInfo, basePlan, baseCaps, store),
-    ).rejects.toThrow(/Sample encode failed/);
+    await expect(runSampleEncode(baseMediaInfo, basePlan, baseCaps, store)).rejects.toThrow(
+      /Sample encode failed/,
+    );
 
     expect(mockUnlink).toHaveBeenCalledTimes(1);
   });

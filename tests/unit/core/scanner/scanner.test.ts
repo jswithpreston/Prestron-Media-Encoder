@@ -59,20 +59,26 @@ describe("scanDirectory", () => {
 
   it("ignores the Prestron-Encoded directory", async () => {
     const result = await scanDirectory(tmpDir);
-    const inEncoded = result.files.filter((f) => f.path.includes(`Prestron-Encoded${sep}`) || f.path.includes("Prestron-Encoded"));
+    const inEncoded = result.files.filter(
+      (f) => f.path.includes(`Prestron-Encoded${sep}`) || f.path.includes("Prestron-Encoded"),
+    );
     expect(inEncoded).toHaveLength(0);
     expect(result.ignoredCount).toBeGreaterThanOrEqual(1);
   });
 
   it("ignores the sample directory", async () => {
     const result = await scanDirectory(tmpDir);
-    const inSample = result.files.filter((f) => f.path.includes(`sample${sep}`) || f.path.includes("/sample/"));
+    const inSample = result.files.filter(
+      (f) => f.path.includes(`sample${sep}`) || f.path.includes("/sample/"),
+    );
     expect(inSample).toHaveLength(0);
   });
 
   it("ignores hidden directories", async () => {
     const result = await scanDirectory(tmpDir);
-    const inHidden = result.files.filter((f) => f.path.includes(`${sep}.`) || f.path.includes("/."));
+    const inHidden = result.files.filter(
+      (f) => f.path.includes(`${sep}.`) || f.path.includes("/."),
+    );
     expect(inHidden).toHaveLength(0);
   });
 
@@ -122,7 +128,9 @@ describe("scanDirectory", () => {
     });
     await writeFile(join(tmpDir, "extras", "bonus.mkv"), "bonus");
     const result = await scanDirectory(tmpDir, { extraIgnoreDirs: ["extras"] });
-    const inExtras = result.files.filter((f) => f.path.includes(`extras${sep}`) || f.path.includes("/extras/"));
+    const inExtras = result.files.filter(
+      (f) => f.path.includes(`extras${sep}`) || f.path.includes("/extras/"),
+    );
     expect(inExtras).toHaveLength(0);
   });
 });

@@ -273,7 +273,13 @@ export function resolveAudioOutput(
   if (!recipe || !out) {
     const d = AUDIO_RECIPES.opus;
     return {
-      plan: { codec: d.codec, bitrateKbps: d.bitrateKbps, outputCodec: "opus", muxer: "opus", ext: "opus" },
+      plan: {
+        codec: d.codec,
+        bitrateKbps: d.bitrateKbps,
+        outputCodec: "opus",
+        muxer: "opus",
+        ext: "opus",
+      },
       fellBack: recipe !== undefined,
     };
   }

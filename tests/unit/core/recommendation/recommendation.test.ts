@@ -74,7 +74,10 @@ describe("recommendation engine", () => {
   });
 
   it("flags interlaced content as RISKY without force", async () => {
-    const interlaced = await probeFile("/fake/interlaced.ts", fixtureRunner("mpeg2-interlaced.json"));
+    const interlaced = await probeFile(
+      "/fake/interlaced.ts",
+      fixtureRunner("mpeg2-interlaced.json"),
+    );
     const rec = recommend(interlaced);
     expect(rec.outcome).toBe("RISKY");
     expect(rec.action).toBe("skip");

@@ -80,7 +80,7 @@ describe("Calibration Engine (Tier 2)", () => {
       };
 
       store.recordEncodeHistory(historyRecord);
-      store.recordEncodeHistory({ ...historyRecord, videoCompressionRatio: 0.40 });
+      store.recordEncodeHistory({ ...historyRecord, videoCompressionRatio: 0.4 });
       store.recordEncodeHistory({ ...historyRecord, videoCompressionRatio: 0.37 });
 
       const calibrated = getCalibratedRatio(store, "h264", 0.18, "series");

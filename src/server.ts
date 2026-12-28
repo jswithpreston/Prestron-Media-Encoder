@@ -360,13 +360,15 @@ const server = createServer((req, res) => {
 
     if (url.pathname === "/api/status") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        ok: true,
-        name: "Prestron Media Encoder",
-        version: "0.1.0-alpha.5",
-        rootDir: ROOT_DIR,
-        profiles: Object.keys(PROFILES),
-      }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          name: "Prestron Media Encoder",
+          version: "0.1.0-alpha.5",
+          rootDir: ROOT_DIR,
+          profiles: Object.keys(PROFILES),
+        }),
+      );
       return;
     }
 

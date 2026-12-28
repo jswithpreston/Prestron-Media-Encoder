@@ -18,7 +18,11 @@ export function getDisplayWidth(str: string): number {
  * Truncate a string to a maximum visual display width, appending an ellipsis if truncated.
  * Handles full-width characters safely so truncation never splits multi-cell characters.
  */
-export function truncateDisplay(str: string, maxWidth: number, ellipsis = "…"): number extends never ? never : string {
+export function truncateDisplay(
+  str: string,
+  maxWidth: number,
+  ellipsis = "…",
+): number extends never ? never : string {
   if (maxWidth <= 0) return "";
   const ellipsisWidth = stringWidth(ellipsis);
   const totalWidth = stringWidth(str);

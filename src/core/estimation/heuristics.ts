@@ -50,38 +50,38 @@ const HEURISTIC_TABLE: Record<CodecFamily, Record<BppBucket, CompressionRatioRan
     // Standard BluRay/web 1080p H.264
     medium: { minRatio: 0.45, likelyRatio: 0.58, maxRatio: 0.72 },
     // High bitrate remux / action H.264
-    high: { minRatio: 0.35, likelyRatio: 0.46, maxRatio: 0.60 },
+    high: { minRatio: 0.35, likelyRatio: 0.46, maxRatio: 0.6 },
   },
   mpeg2: {
-    low: { minRatio: 0.50, likelyRatio: 0.65, maxRatio: 0.80 },
-    medium: { minRatio: 0.30, likelyRatio: 0.42, maxRatio: 0.55 },
-    high: { minRatio: 0.20, likelyRatio: 0.32, maxRatio: 0.45 },
+    low: { minRatio: 0.5, likelyRatio: 0.65, maxRatio: 0.8 },
+    medium: { minRatio: 0.3, likelyRatio: 0.42, maxRatio: 0.55 },
+    high: { minRatio: 0.2, likelyRatio: 0.32, maxRatio: 0.45 },
   },
   vc1: {
-    low: { minRatio: 0.65, likelyRatio: 0.78, maxRatio: 0.90 },
-    medium: { minRatio: 0.40, likelyRatio: 0.52, maxRatio: 0.65 },
-    high: { minRatio: 0.30, likelyRatio: 0.40, maxRatio: 0.52 },
+    low: { minRatio: 0.65, likelyRatio: 0.78, maxRatio: 0.9 },
+    medium: { minRatio: 0.4, likelyRatio: 0.52, maxRatio: 0.65 },
+    high: { minRatio: 0.3, likelyRatio: 0.4, maxRatio: 0.52 },
   },
   hevc: {
     // Re-encoding existing HEVC rarely saves space and often grows
-    low: { minRatio: 0.90, likelyRatio: 1.02, maxRatio: 1.25 },
-    medium: { minRatio: 0.80, likelyRatio: 0.92, maxRatio: 1.10 },
-    high: { minRatio: 0.60, likelyRatio: 0.72, maxRatio: 0.85 },
+    low: { minRatio: 0.9, likelyRatio: 1.02, maxRatio: 1.25 },
+    medium: { minRatio: 0.8, likelyRatio: 0.92, maxRatio: 1.1 },
+    high: { minRatio: 0.6, likelyRatio: 0.72, maxRatio: 0.85 },
   },
   vp9: {
-    low: { minRatio: 0.95, likelyRatio: 1.05, maxRatio: 1.30 },
+    low: { minRatio: 0.95, likelyRatio: 1.05, maxRatio: 1.3 },
     medium: { minRatio: 0.85, likelyRatio: 0.96, maxRatio: 1.15 },
     high: { minRatio: 0.65, likelyRatio: 0.78, maxRatio: 0.92 },
   },
   av1: {
-    low: { minRatio: 1.00, likelyRatio: 1.15, maxRatio: 1.40 },
-    medium: { minRatio: 0.90, likelyRatio: 1.05, maxRatio: 1.25 },
+    low: { minRatio: 1.0, likelyRatio: 1.15, maxRatio: 1.4 },
+    medium: { minRatio: 0.9, likelyRatio: 1.05, maxRatio: 1.25 },
     high: { minRatio: 0.75, likelyRatio: 0.88, maxRatio: 1.05 },
   },
   other: {
-    low: { minRatio: 0.65, likelyRatio: 0.80, maxRatio: 0.95 },
-    medium: { minRatio: 0.45, likelyRatio: 0.58, maxRatio: 0.70 },
-    high: { minRatio: 0.35, likelyRatio: 0.48, maxRatio: 0.60 },
+    low: { minRatio: 0.65, likelyRatio: 0.8, maxRatio: 0.95 },
+    medium: { minRatio: 0.45, likelyRatio: 0.58, maxRatio: 0.7 },
+    high: { minRatio: 0.35, likelyRatio: 0.48, maxRatio: 0.6 },
   },
 };
 
@@ -122,7 +122,7 @@ export function lookupCompressionRatio(
 
   return {
     minRatio: Math.max(0.05, Math.round(base.minRatio * multiplier * 100) / 100),
-    likelyRatio: Math.max(0.10, Math.round(base.likelyRatio * multiplier * 100) / 100),
+    likelyRatio: Math.max(0.1, Math.round(base.likelyRatio * multiplier * 100) / 100),
     maxRatio: Math.max(0.15, Math.round(base.maxRatio * multiplier * 100) / 100),
   };
 }

@@ -4,7 +4,11 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { probeFile } from "../../../../src/core/probe/index.js";
 import { recommend } from "../../../../src/core/recommendation/index.js";
-import { estimateSize, computeFolderSummary, lookupCompressionRatio } from "../../../../src/core/estimation/index.js";
+import {
+  estimateSize,
+  computeFolderSummary,
+  lookupCompressionRatio,
+} from "../../../../src/core/estimation/index.js";
 import type { ProcessRunner } from "../../../../src/core/ffmpeg/capabilities.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -21,11 +25,11 @@ function fixtureRunner(fixtureName: string): ProcessRunner {
 
 describe("estimation engine", () => {
   it("lookupCompressionRatio adjusts based on codec and bpp bucket", () => {
-    const h264High = lookupCompressionRatio("h264", 0.20, "movie");
-    expect(h264High.likelyRatio).toBeLessThan(0.60);
+    const h264High = lookupCompressionRatio("h264", 0.2, "movie");
+    expect(h264High.likelyRatio).toBeLessThan(0.6);
 
     const h264Low = lookupCompressionRatio("h264", 0.03, "conservative");
-    expect(h264Low.likelyRatio).toBeGreaterThan(0.70);
+    expect(h264Low.likelyRatio).toBeGreaterThan(0.7);
 
     const av1 = lookupCompressionRatio("av1", 0.05, "conservative");
     expect(av1.likelyRatio).toBeGreaterThanOrEqual(1.0);
@@ -56,7 +60,10 @@ describe("estimation engine", () => {
   });
 
   it("estimateSize preserves non-video bytes without shrinking them", async () => {
-    const info = await probeFile("/fake/multi.mkv", fixtureRunner("multi-audio-subs-chapters.json"));
+    const info = await probeFile(
+      "/fake/multi.mkv",
+      fixtureRunner("multi-audio-subs-chapters.json"),
+    );
     const rec = recommend(info);
     const est = estimateSize(info, rec);
 
