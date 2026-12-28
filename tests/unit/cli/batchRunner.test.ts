@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 vi.mock("../../../src/core/ffmpeg/runner.js", () => ({ runEncode: vi.fn() }));
-vi.mock("../../../src/core/verify/index.js", () => ({ verifyOutput: vi.fn() }));
+vi.mock("../../../src/core/verify/index.js", async (orig) => ({
+  ...(await orig<typeof import("../../../src/core/verify/index.js")>()),
+  verifyOutput: vi.fn(),
+}));
 vi.mock("../../../src/core/ffmpeg/argBuilder.js", () => ({
   buildArgs: vi.fn(() => ["ffmpeg-args"]),
 }));

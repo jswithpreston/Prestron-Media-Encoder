@@ -21,7 +21,7 @@ import { buildPlan, disambiguateOutputs, type EncodePlan } from "../core/policy/
 import { classify } from "../core/classifier/index.js";
 import { buildArgs } from "../core/ffmpeg/argBuilder.js";
 import { runEncode } from "../core/ffmpeg/runner.js";
-import { verifyOutput, type VerifyOptions } from "../core/verify/index.js";
+import { verifyOutput, buildVerifyOptions } from "../core/verify/index.js";
 import { prepareOutput } from "../core/ffmpeg/prepareOutput.js";
 import { checkDiskSpace } from "../core/ffmpeg/diskSpace.js";
 import type { MediaInfo } from "../core/probe/index.js";
@@ -65,32 +65,14 @@ export function buildFilePlan(
     ...(eff.preset !== null ? { presetOverride: eff.preset } : {}),
     ...(eff.force ? { force: true } : {}),
     ...(eff.namingTemplate !== null ? { namingTemplate: eff.namingTemplate } : {}),
+    ...(eff.kind !== null ? { kind: eff.kind } : {}),
     brandingEnabled: eff.branding,
     dryRun,
     episode: scanned.episode,
   });
 }
 
-/** Verify options derived from the source probe and the plan (shared by run + `verify`). */
-export function buildVerifyOptions(
-  mediaInfo: MediaInfo,
-  plan?: Pick<EncodePlan, "expectedSubtitleCount" | "expectedAttachmentCount">,
-): VerifyOptions {
-  return {
-    sourceDurationSecs: mediaInfo.durationSecs,
-    sourceAudioCount: mediaInfo.audio.length,
-    sourceSubtitleCount: plan?.expectedSubtitleCount ?? mediaInfo.subtitles.length,
-    sourceChapterCount: mediaInfo.chapterCount,
-    sourceChapters: mediaInfo.chapters,
-    sourceIsHdr: mediaInfo.video.isHdr,
-    sourceWidth: mediaInfo.video.width,
-    sourceHeight: mediaInfo.video.height,
-    sourceRotation: mediaInfo.video.rotation,
-    sourceAttachmentCount: plan?.expectedAttachmentCount,
-    sourceAudio: mediaInfo.audio.map((a) => ({ codec: a.codec, language: a.language })),
-    sourceSizeBytes: mediaInfo.sizeBytes,
-  };
-}
+export { buildVerifyOptions };
 
 /** Make output names unique across a batch (core helper), keeping RunFile pairing. */
 export function disambiguateRunFiles<T extends { plan: EncodePlan }>(files: T[]): T[] {

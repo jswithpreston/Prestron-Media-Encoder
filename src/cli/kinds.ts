@@ -11,6 +11,7 @@ import type { ParsedEpisode } from "../core/scanner/episodeParser.js";
 import type { MediaInfo } from "../core/probe/index.js";
 import { MEDIA_KINDS, isMediaKind, type KindPreset, type MediaKind } from "../core/media/kind.js";
 import { PROFILES, PRESETS } from "../core/policy/profiles.js";
+import type { ScanOptions } from "../core/scanner/index.js";
 import type { NormalizedOptions } from "./batchOptions.js";
 
 export { MEDIA_KINDS, isMediaKind };
@@ -96,4 +97,19 @@ export function suggestionCrf(tip: string): number | null {
   if (!m) return null;
   const n = Number(m[1]);
   return n >= 0 && n <= 51 ? n : null;
+}
+
+/** Scanner options for a kind: music scans audio files, every other kind (or none) scans video. */
+export function scanOptionsForKind(kind: MediaKind | null | undefined): ScanOptions {
+  return {
+    mediaClass:
+      kind !== null && kind !== undefined && getKindPreset(kind).mediaClass === "audio"
+        ? "audio"
+        : "video",
+  };
+}
+
+/** Noun for messages: "audio" for audio kinds, otherwise "video". */
+export function mediaNoun(kind: MediaKind | null | undefined): "audio" | "video" {
+  return scanOptionsForKind(kind).mediaClass === "audio" ? "audio" : "video";
 }

@@ -88,6 +88,7 @@ export function PlanReview({
       {/* Per-file summary */}
       {visible.map(({ plan, sourceSizeBytes }, i) => {
         const isCopy = plan.videoAction === "copy";
+        const isAudio = plan.mediaClass === "audio";
         return (
           <Box key={i} flexDirection="column" marginBottom={1}>
             <Text bold>{basename(plan.sourceFile)}</Text>
@@ -95,10 +96,14 @@ export function PlanReview({
               <Box>
                 <Text dimColor>Action: </Text>
                 <Text color={isCopy ? "yellow" : "cyan"}>
-                  {isCopy ? "copy video (already HEVC/AV1/VP9)" : "encode → libx265"}
+                  {isAudio
+                    ? `audio only → ${plan.audio?.codec ?? "audio"}${plan.audio?.bitrateKbps ? ` ${String(plan.audio.bitrateKbps)} kbps` : ""} (.${plan.audio?.ext ?? "?"})`
+                    : isCopy
+                      ? "copy video (already HEVC/AV1/VP9)"
+                      : "encode → libx265"}
                 </Text>
               </Box>
-              {!isCopy && (
+              {!isCopy && !isAudio && (
                 <>
                   <Box>
                     <Text dimColor>Profile: </Text>

@@ -22,7 +22,7 @@ import type { VideoAction } from "../core/policy/planBuilder.js";
 import type { FfmpegCapabilities } from "../core/ffmpeg/capabilities.js";
 import { execaRunner } from "../platform/execaRunner.js";
 import { setResumeHint } from "../platform/signals.js";
-import { MEDIA_KINDS } from "./kinds.js";
+import { MEDIA_KINDS, scanOptionsForKind, mediaNoun } from "./kinds.js";
 import { getCapabilities } from "./getCapabilities.js";
 import { binariesFromCommand, type Binaries } from "./binaries.js";
 import {
@@ -69,6 +69,8 @@ interface DryRunSuccess {
   file: string;
   outputFile: string;
   videoAction: VideoAction;
+  mediaClass: "video" | "audio";
+  audio?: { codec: string; bitrateKbps?: number; ext?: string } | undefined;
   profile: string;
   crf: number;
   preset: string;
@@ -175,13 +177,6 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
 
   validateFlags(ctx.raw);
   const caps = ctx.caps ?? (await getCapabilities(bins.ffmpegPath));
-  const scanResult = await scanDirectory(dir);
-
-  if (scanResult.files.length === 0) {
-    reporter.info(`No video files found in: ${dir}`);
-    if (flags.json) reporter.batchStart(dir, 0);
-    return EXIT_OK;
-  }
 
   const store = (ctx.openStore ?? (() => openJournalStore()))();
   let release: (() => void) | null = null;
@@ -190,6 +185,13 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     const options = resolveFlowOptions(store, dir, ctx.raw, (m) => {
       reporter.error(m);
     });
+    const scanResult = await scanDirectory(dir, scanOptionsForKind(options.kind));
+
+    if (scanResult.files.length === 0) {
+      reporter.info(`No ${mediaNoun(options.kind)} files found in: ${dir}`);
+      if (flags.json) reporter.batchStart(dir, 0);
+      return EXIT_OK;
+    }
 
     // Lock FIRST, then recovery, then batch.
     const session = await openBatchSession({ store, rootDir: dir, options });
@@ -252,6 +254,9 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
           `  SKIP (plan error): ${basename(sf.path)}: ${err instanceof Error ? err.message : String(err)}`,
         );
         continue;
+      }
+      if (plan.mediaClass === "audio") {
+        for (const w of plan.warnings) reporter.info(`  Warning (${basename(sf.path)}): ${w}`);
       }
       runFiles.push({
         plan,
@@ -340,11 +345,11 @@ async function runDryRun(
   validateFlags(raw);
   const options = normalizeOptions(raw);
   const caps = await getCapabilities(bins.ffmpegPath);
-  const scanResult = await scanDirectory(dir);
+  const scanResult = await scanDirectory(dir, scanOptionsForKind(options.kind));
 
   if (scanResult.files.length === 0) {
     if (flags.json) console.log("[]");
-    else console.log(`No video files found in: ${dir}`);
+    else console.log(`No ${mediaNoun(options.kind)} files found in: ${dir}`);
     return EXIT_OK;
   }
 
@@ -384,6 +389,18 @@ async function runDryRun(
       file: x.sf.path,
       outputFile: plan.outputFile,
       videoAction: plan.videoAction,
+      mediaClass: plan.mediaClass ?? "video",
+      ...(plan.audio
+        ? {
+            audio: {
+              codec: plan.audio.codec,
+              ...(plan.audio.bitrateKbps !== undefined
+                ? { bitrateKbps: plan.audio.bitrateKbps }
+                : {}),
+              ...(plan.audio.ext !== undefined ? { ext: plan.audio.ext } : {}),
+            },
+          }
+        : {}),
       profile: plan.profile.name,
       crf: plan.profile.crf,
       preset: plan.profile.preset,
@@ -409,9 +426,16 @@ async function runDryRun(
       continue;
     }
     console.log(`   Output:  ${r.outputFile}`);
-    console.log(
-      `   Action:  ${r.videoAction}  Profile: ${r.profile}  CRF: ${String(r.crf)}  Preset: ${r.preset}`,
-    );
+    if (r.mediaClass === "audio") {
+      const a = r.audio;
+      console.log(
+        `   Action:  audio-only  Codec: ${a?.codec ?? "?"}${a?.bitrateKbps ? ` ${String(a.bitrateKbps)} kbps` : ""}  Ext: .${a?.ext ?? "?"}`,
+      );
+    } else {
+      console.log(
+        `   Action:  ${r.videoAction}  Profile: ${r.profile}  CRF: ${String(r.crf)}  Preset: ${r.preset}`,
+      );
+    }
     for (const w of r.warnings) console.log(`   Warning: ${w}`);
     for (const d of r.droppedStreams) {
       console.log(`   Dropped: stream #${String(d.index)} (${d.type}/${d.codec}): ${d.reason}`);

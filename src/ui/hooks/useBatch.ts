@@ -20,6 +20,7 @@ import { type MediaInfo } from "../../core/probe/index.js";
 import { probeBatch } from "../../core/probe/batchProbe.js";
 import { type EncodePlan } from "../../core/policy/planBuilder.js";
 import { openJournalStore } from "../../core/jobs/journalDb.js";
+import { scanOptionsForKind } from "../../cli/kinds.js";
 import type { MediaKind } from "../../core/media/kind.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 import type { EncodeProgress } from "../../core/ffmpeg/progressParser.js";
@@ -93,7 +94,8 @@ export interface BatchOptions {
 export interface UseBatchReturn {
   state: BatchState;
   /** Scan rootDir and probe all files (read-only: no recovery, no lock). */
-  startScan: (rootDir: string) => Promise<BatchFile[]>;
+  /** Scan + probe. `kind` overrides the configured kind for choosing video vs audio files. */
+  startScan: (rootDir: string, kind?: MediaKind | null) => Promise<BatchFile[]>;
   /** (Re)build plans for all files. `overrides` lets callers apply settings not yet re-rendered. */
   applyProfile: (
     profile: ProfileName,
@@ -184,7 +186,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
   // -------------------------------------------------------------------------
 
   const startScan = useCallback(
-    async (rootDir: string): Promise<BatchFile[]> => {
+    async (rootDir: string, kindOverride?: MediaKind | null): Promise<BatchFile[]> => {
       rootRef.current = rootDir;
       filesRef.current = [];
       setState((s) => ({
@@ -220,7 +222,14 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           recoveryMessages,
         }));
 
-        const scanResult = await scanDirectory(rootDir);
+        const scanKind =
+          kindOverride === undefined ? (optionsRef.current.kind ?? null) : kindOverride;
+        let scanResult = await scanDirectory(rootDir, scanOptionsForKind(scanKind));
+        // No kind chosen yet and no video files: a music folder, so look for audio files instead.
+        if (scanKind === null && scanResult.files.length === 0) {
+          const audioScan = await scanDirectory(rootDir, { mediaClass: "audio" });
+          if (audioScan.files.length > 0) scanResult = audioScan;
+        }
 
         const ffprobeBinary = optionsRef.current.ffprobePath ?? "ffprobe";
         const store = openJournalStore();

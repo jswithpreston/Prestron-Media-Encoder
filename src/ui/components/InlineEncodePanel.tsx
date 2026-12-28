@@ -192,7 +192,9 @@ export function InlineEncodePanel({
         const planText = f.plan
           ? f.plan.videoAction === "copy"
             ? "copy (passthrough)"
-            : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
+            : f.plan.mediaClass === "audio" && f.plan.audio
+              ? `audio ${f.plan.audio.codec}${f.plan.audio.bitrateKbps ? ` ${String(f.plan.audio.bitrateKbps)}k` : ""}`
+              : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
           : "auto-plan";
 
         return (

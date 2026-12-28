@@ -366,13 +366,31 @@ export function App({
         : "auto";
       setCurrentKind(choice.kind);
       setCurrentProfile(choice.profile);
+      const wantAudio = getKindPreset(choice.kind).mediaClass === "audio";
+      const haveAudio = batchState.files.some((f) => f.mediaInfo?.mediaClass === "audio");
+      const haveVideo = batchState.files.some(
+        (f) => f.mediaInfo && f.mediaInfo.mediaClass !== "audio",
+      );
+      const needRescan =
+        batchState.files.length === 0 || (wantAudio ? haveVideo || !haveAudio : haveAudio);
       setSettings((s) => ({ ...s, crfOverride: choice.crf, presetOverride }));
-      if (ffmpegCaps) {
-        applyProfile(choice.profile, ffmpegCaps, {
-          kind: choice.kind,
-          crfOverride: choice.crf ?? undefined,
-          presetOverride: presetOverride === "auto" ? undefined : presetOverride,
-        });
+      const planOverrides = {
+        kind: choice.kind,
+        crfOverride: choice.crf ?? undefined,
+        presetOverride: presetOverride === "auto" ? undefined : presetOverride,
+      };
+      if (needRescan && !scanBusyRef.current && !isEncodingRef.current) {
+        // The kind needs a different file type (audio vs video): rescan before planning.
+        scanBusyRef.current = true;
+        void startScan(rootDir, choice.kind)
+          .then(() => {
+            if (ffmpegCaps) applyProfile(choice.profile, ffmpegCaps, planOverrides);
+          })
+          .finally(() => {
+            scanBusyRef.current = false;
+          });
+      } else if (ffmpegCaps) {
+        applyProfile(choice.profile, ffmpegCaps, planOverrides);
       }
       setActivePanel(null);
       appendLog(() => (
@@ -384,7 +402,7 @@ export function App({
         </Box>
       ));
     },
-    [ffmpegCaps, applyProfile, appendLog],
+    [ffmpegCaps, applyProfile, appendLog, startScan, rootDir, batchState.files],
   );
 
   /** Run an encode and always surface the outcome (results table or the error). */
@@ -504,8 +522,9 @@ export function App({
               );
             }
 
+            // Audio-only plans (videoAction "none") are transcodes and count as encodes.
             const reencodeCount = batchState.files.filter(
-              (f) => f.plan?.videoAction === "encode",
+              (f) => f.plan?.videoAction === "encode" || f.plan?.videoAction === "none",
             ).length;
             const copyCount = batchState.files.filter((f) => f.plan?.videoAction === "copy").length;
 
@@ -535,7 +554,9 @@ export function App({
                   const targetDesc = f.plan
                     ? isCopy
                       ? "copy (passthrough — no quality loss)"
-                      : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
+                      : f.plan.mediaClass === "audio" && f.plan.audio
+                        ? `audio ${f.plan.audio.codec}${f.plan.audio.bitrateKbps ? ` ${String(f.plan.audio.bitrateKbps)}k` : ""} → .${f.plan.audio.ext ?? "?"}`
+                        : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
                     : "Analyzing...";
                   const reason = f.plan?.reasons[0] ?? "";
                   return (
@@ -622,11 +643,22 @@ export function App({
 
           const targetFile =
             batchState.files.find((f) => f.mediaInfo && f.plan?.videoAction === "encode") ??
-            batchState.files[0];
+            batchState.files.find((f) => f.plan?.mediaClass !== "audio");
           const media = targetFile?.mediaInfo;
           const plan = targetFile?.plan;
 
-          if (!targetFile || !media || !plan) {
+          if (!targetFile && batchState.files.some((f) => f.plan?.mediaClass === "audio")) {
+            appendLog(() => (
+              <Box marginY={1}>
+                <Text color="yellow">
+                  /calibrate measures video encoding and does not apply to audio-only plans.
+                </Text>
+              </Box>
+            ));
+            break;
+          }
+
+          if (!targetFile || !media || !plan || plan.mediaClass === "audio") {
             appendLog(() => (
               <Box marginY={1}>
                 <Text color="yellow">No suitable video files found to run calibration sample.</Text>

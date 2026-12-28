@@ -3,16 +3,17 @@
  * outputs using the same checks applied before promotion (core/verify).
  *
  * Pairs come from journal jobs in state "done"; files with no journal job are
- * matched by name to Prestron-Encoded/<stem>.mkv.
+ * matched by name to Prestron-Encoded/<stem>.mkv (video) or .opus/.flac/.m4a/.mp3 (audio).
  */
 
 import { Command } from "commander";
-import { resolve, join, parse } from "node:path";
+import { resolve, join, parse, extname } from "node:path";
 import { stat } from "node:fs/promises";
 import { scanDirectory } from "../core/scanner/index.js";
 import { probeFile } from "../core/probe/index.js";
-import { verifyOutput } from "../core/verify/index.js";
-import { buildVerifyOptions } from "./batchRunner.js";
+import { verifyOutput, buildVerifyOptions } from "../core/verify/index.js";
+import type { EncodePlan } from "../core/policy/planBuilder.js";
+import { AUDIO_EXTENSIONS } from "../core/media/extensions.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
 import type { JournalStore } from "../core/jobs/journalStore.js";
 import type { ProcessRunner } from "../core/ffmpeg/capabilities.js";
@@ -39,6 +40,23 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+/** Output extensions audio-only plans produce, with the codec ffprobe reports for each. */
+const AUDIO_OUTPUT_CODECS: Record<string, string> = {
+  ".opus": "opus",
+  ".flac": "flac",
+  ".m4a": "aac",
+  ".mp3": "mp3",
+};
+
+/** Plan subset for verifying an output by its extension; undefined = video output. */
+export function verifyPlanForOutput(
+  output: string,
+): Pick<EncodePlan, "mediaClass" | "audio" | "copyVideoStreams"> | undefined {
+  const codec = AUDIO_OUTPUT_CODECS[extname(output).toLowerCase()];
+  if (codec === undefined) return undefined;
+  return { mediaClass: "audio", audio: { codec, outputCodec: codec }, copyVideoStreams: [] };
+}
+
 export async function verifyFolder(
   store: JournalStore,
   rootPath: string,
@@ -49,11 +67,19 @@ export async function verifyFolder(
   for (const j of latestJobsBySource(store.getJobsForRoot(rootPath))) {
     if (j.state === "done") pairs.set(j.sourcePath, j.outputPath);
   }
-  const scan = await scanDirectory(rootPath);
+  const scan = await scanDirectory(rootPath, { mediaClass: "all" });
   for (const f of scan.files) {
     if (pairs.has(f.path)) continue;
-    const candidate = join(f.parentDir, "Prestron-Encoded", `${parse(f.path).name}.mkv`);
-    if (await exists(candidate)) pairs.set(f.path, candidate);
+    const exts = AUDIO_EXTENSIONS.has(extname(f.path).toLowerCase())
+      ? Object.keys(AUDIO_OUTPUT_CODECS)
+      : [".mkv"];
+    for (const ext of exts) {
+      const candidate = join(f.parentDir, "Prestron-Encoded", `${parse(f.path).name}${ext}`);
+      if (await exists(candidate)) {
+        pairs.set(f.path, candidate);
+        break;
+      }
+    }
   }
 
   const entries: VerifyEntry[] = [];
@@ -74,7 +100,7 @@ export async function verifyFolder(
       const r = await verifyOutput(
         output,
         runner,
-        buildVerifyOptions(src),
+        buildVerifyOptions(src, verifyPlanForOutput(output)),
         bins.ffprobePath,
         bins.ffmpegPath,
       );

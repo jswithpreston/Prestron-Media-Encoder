@@ -5,6 +5,8 @@
 import { Command } from "commander";
 import { resolve } from "node:path";
 import { scanDirectory } from "../core/scanner/index.js";
+import { isMediaKind, MEDIA_KINDS, scanOptionsForKind, mediaNoun } from "./kinds.js";
+import { ExitError, EXIT_USAGE } from "./errors.js";
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
@@ -16,13 +18,21 @@ function formatBytes(bytes: number): string {
 export function makeScanCommand(): Command {
   return new Command("scan")
     .argument("[path]", "Directory to scan", ".")
-    .description("Scan a folder and list discovered video files")
-    .action(async (pathArg: string) => {
+    .description("Scan a folder and list discovered video (or, with --kind music, audio) files")
+    .option("--kind <kind>", `Media kind: ${MEDIA_KINDS.join("|")} (music scans audio files)`)
+    .action(async (pathArg: string, opts: { kind?: string }) => {
       const dir = resolve(pathArg);
-      const result = await scanDirectory(dir);
+      if (opts.kind !== undefined && !isMediaKind(opts.kind)) {
+        throw new ExitError(
+          EXIT_USAGE,
+          `Error: --kind must be one of ${MEDIA_KINDS.join(", ")}, got "${opts.kind}".`,
+        );
+      }
+      const kind = opts.kind !== undefined && isMediaKind(opts.kind) ? opts.kind : null;
+      const result = await scanDirectory(dir, scanOptionsForKind(kind));
 
       if (result.files.length === 0) {
-        console.log(`No video files found in: ${dir}`);
+        console.log(`No ${mediaNoun(kind)} files found in: ${dir}`);
         return;
       }
 

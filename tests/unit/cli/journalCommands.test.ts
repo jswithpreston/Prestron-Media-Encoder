@@ -21,7 +21,10 @@ vi.mock("../../../src/core/probe/index.js", async (orig) => {
     ),
   };
 });
-vi.mock("../../../src/core/verify/index.js", () => ({ verifyOutput: vi.fn() }));
+vi.mock("../../../src/core/verify/index.js", async (orig) => ({
+  ...(await orig<typeof import("../../../src/core/verify/index.js")>()),
+  verifyOutput: vi.fn(),
+}));
 
 import { verifyOutput } from "../../../src/core/verify/index.js";
 import { createSqliteJournalStore } from "../../../src/core/jobs/sqliteJournalStore.js";
