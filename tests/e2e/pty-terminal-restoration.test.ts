@@ -81,7 +81,10 @@ function waitForOutput(session: PtySession, needle: string, timeoutMs = 15000): 
       if (Date.now() - start > timeoutMs) {
         reject(
           new Error(
-            `Timed out waiting for output: ${needle}\nOutput so far: ${JSON.stringify(out.slice(-200))}`,
+            `Timed out waiting for output: ${needle}\nOutput so far (ANSI stripped, last 1500): ${out
+              // eslint-disable-next-line no-control-regex
+              .replace(/\x1b\[[0-9;?<]*[a-zA-Z]/g, "")
+              .slice(-1500)}\nRaw tail: ${JSON.stringify(out.slice(-200))}`,
           ),
         );
         return;
