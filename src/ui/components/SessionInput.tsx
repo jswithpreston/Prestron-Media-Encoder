@@ -138,6 +138,19 @@ export function SessionInput({
         return;
       }
 
+      // 7a. A chunk such as "/profile\r" (fast typing, paste, PTY) carries its own
+      // Enter: append the text before the newline, then submit.
+      if (input.length > 1 && /[\r\n]/.test(input) && !key.ctrl && !key.meta) {
+        const text = input.split(/[\r\n]/)[0] ?? "";
+        const trimmed = (currentValue + text).trim();
+        updateValue("");
+        setHistoryIndex(-1);
+        setSavedDraft("");
+        onSlashClose?.();
+        if (trimmed) onSubmit(trimmed);
+        return;
+      }
+
       // 7. Text input & multi-character paste handling
       if (input.length > 0 && !key.ctrl && !key.meta && !key.tab) {
         const next = currentValue + input;

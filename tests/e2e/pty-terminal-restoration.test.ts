@@ -137,9 +137,8 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
     await mkdir(`${tmpDir}/Prestron-Encoded`, { recursive: true });
     // Generate a real ~15s video so an encode stays active long enough to
     // interrupt with SIGHUP mid-encode.
-    await execa(
-      "ffmpeg",
-      [
+    const genFixture = async (videoArgs: string[]): Promise<void> => {
+      await execa("ffmpeg", [
         "-hide_banner",
         "-loglevel",
         "error",
@@ -151,19 +150,19 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
         "lavfi",
         "-i",
         "sine=frequency=440:duration=15",
-        "-c:v",
-        "libx264",
-        "-crf",
-        "23",
-        "-preset",
-        "ultrafast",
+        ...videoArgs,
         "-c:a",
         "aac",
         `${tmpDir}/test.mkv`,
         "-y",
-      ],
-      { stdio: "ignore" },
-    );
+      ]);
+    };
+    try {
+      await genFixture(["-c:v", "libx264", "-crf", "23", "-preset", "ultrafast"]);
+    } catch {
+      // Hosts without libx264 (e.g. Fedora's ffmpeg-free): any decodable video works.
+      await genFixture(["-c:v", "mpeg4", "-q:v", "5"]);
+    }
   });
 
   afterAll(async () => {
@@ -291,7 +290,11 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
     // Brief delay so the mouse sequence is processed before 'q'
     await new Promise((r) => setTimeout(r, 200));
 
-    const output = await sendAndWaitForRestore(session, "\x1bq");
+    // Esc closes the panel; `q` then quits at the idle prompt. A real keyboard
+    // delivers them separately (a single "\x1bq" chunk would read as Alt+q).
+    session.pty.write("\x1b");
+    await new Promise((r) => setTimeout(r, 300));
+    const output = await sendAndWaitForRestore(session, "q");
 
     const mouseDisableIdx = output.lastIndexOf("\x1b[?1006l");
     expect(mouseDisableIdx).toBeGreaterThan(-1);
