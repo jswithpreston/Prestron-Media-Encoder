@@ -138,16 +138,24 @@ export function SessionInput({
         return;
       }
 
-      // 7a. A chunk such as "/profile\r" (fast typing, paste, PTY) carries its own
-      // Enter: append the text before the newline, then submit.
+      // 7a. A chunk such as "/profile\r" (fast typing, PTY) carries its own trailing
+      // Enter: append the text, then submit. A chunk with newlines in the middle is a
+      // multi-line paste: join the lines with spaces and do NOT submit.
       if (input.length > 1 && /[\r\n]/.test(input) && !key.ctrl && !key.meta) {
-        const text = input.split(/[\r\n]/)[0] ?? "";
-        const trimmed = (currentValue + text).trim();
-        updateValue("");
-        setHistoryIndex(-1);
-        setSavedDraft("");
-        onSlashClose?.();
-        if (trimmed) onSubmit(trimmed);
+        const body = input.replace(/[\r\n]+$/, "");
+        if (!/[\r\n]/.test(body)) {
+          const trimmed = (currentValue + body).trim();
+          updateValue("");
+          setHistoryIndex(-1);
+          setSavedDraft("");
+          onSlashClose?.();
+          if (trimmed) onSubmit(trimmed);
+          return;
+        }
+        const joined = currentValue + body.replace(/[\r\n]+/g, " ");
+        updateValue(joined);
+        if (joined.startsWith("/") && !joined.includes(" ")) onSlashTrigger?.(joined);
+        else onSlashClose?.();
         return;
       }
 

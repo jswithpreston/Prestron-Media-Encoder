@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execa } from "execa";
+import { ffmpegUsable } from "../../../helpers/ffmpegAvailable.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -41,13 +42,8 @@ let encoders = "";
 let available = false;
 
 beforeAll(async () => {
-  try {
-    encoders = (await execa("ffmpeg", ["-hide_banner", "-encoders"])).stdout;
-    await execa("ffprobe", ["-version"]);
-    available = encoders.includes("flac");
-  } catch {
-    available = false;
-  }
+  available = ffmpegUsable({ encoders: ["flac"] });
+  if (available) encoders = (await execa("ffmpeg", ["-hide_banner", "-encoders"])).stdout;
   if (!available) return;
   dir = await mkdtemp(join(tmpdir(), "prestron-audio-real-"));
   const cover = join(dir, "cover.jpg");

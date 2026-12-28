@@ -1,15 +1,21 @@
 import { describe, it, expect } from "vitest";
 import { runEncode } from "../../../../src/core/ffmpeg/runner.js";
+import { ffmpegUsable } from "../../../helpers/ffmpegAvailable.js";
+
+const realFfmpeg = ffmpegUsable();
 
 describe("runEncode", () => {
-  it("fails gracefully with non-zero exit code when given invalid arguments", async () => {
-    const result = await runEncode(["-invalid_flag_xyz", "/tmp/non-existent.part"], {
-      ffmpegBinary: "ffmpeg",
-    });
-    expect(result.ok).toBe(false);
-    expect(result.exitCode).not.toBe(0);
-    expect(result.error).toBeDefined();
-  });
+  it.skipIf(!realFfmpeg)(
+    "fails gracefully with non-zero exit code when given invalid arguments",
+    async () => {
+      const result = await runEncode(["-invalid_flag_xyz", "/tmp/non-existent.part"], {
+        ffmpegBinary: "ffmpeg",
+      });
+      expect(result.ok).toBe(false);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.error).toBeDefined();
+    },
+  );
 
   it("fails when binary does not exist", async () => {
     const result = await runEncode(["-version", "/tmp/test.part"], {
@@ -43,7 +49,7 @@ describe("runEncode — abort handling (CORE-M3)", () => {
     expect(result.aborted).toBe(true);
   });
 
-  it("resolves only after the child exited when aborted mid-run", async () => {
+  it.skipIf(!realFfmpeg)("resolves only after the child exited when aborted mid-run", async () => {
     const ac = new AbortController();
     const out = `/tmp/prestron-abort-${String(Date.now())}.part`;
     const p = runEncode(
@@ -83,7 +89,7 @@ describe("extractErrorLines (CORE-M4)", () => {
     expect(extractErrorLines("hello\nworld")).toBe("hello\nworld");
   });
 
-  it("surfaces the real ffmpeg error from a failing run", async () => {
+  it.skipIf(!realFfmpeg)("surfaces the real ffmpeg error from a failing run", async () => {
     const r = await runEncode(
       ["-hide_banner", "-i", "/nonexistent/in.mkv", "/tmp/prestron-err.part"],
       {},

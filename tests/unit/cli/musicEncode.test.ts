@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { ffmpegUsable } from "../../helpers/ffmpegAvailable.js";
 
 vi.mock("../../../src/cli/getCapabilities.js", () => ({
   getCapabilities: vi.fn(() =>
@@ -25,16 +26,7 @@ import { verifyFolder } from "../../../src/cli/verify.js";
 import { _resetForTesting } from "../../../src/platform/signals.js";
 import type { FfmpegCapabilities } from "../../../src/core/ffmpeg/capabilities.js";
 
-function hasTool(): boolean {
-  try {
-    const enc = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
-    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
-    return enc.includes("libopus") && /\bflac\b/.test(enc);
-  } catch {
-    return false;
-  }
-}
-const usable = hasTool();
+const usable = ffmpegUsable({ encoders: ["libopus", "flac"] });
 const bins = { ffmpegPath: "ffmpeg", ffprobePath: "ffprobe" };
 const caps: FfmpegCapabilities = {
   version: { major: 7, minor: 0, patch: 0, raw: "7.0" },
@@ -169,5 +161,5 @@ describe.skipIf(!usable)("prestron encode --kind music (real ffmpeg)", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]?.status).toBe("ok");
     expect(entries[0]?.output?.endsWith(".opus")).toBe(true);
-  });
+  }, 60_000);
 });

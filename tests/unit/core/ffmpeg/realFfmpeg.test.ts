@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execa } from "execa";
+import { ffmpegUsable } from "../../../helpers/ffmpegAvailable.js";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -31,16 +32,6 @@ const runner: ProcessRunner = {
   },
 };
 
-async function haveFfmpeg(): Promise<boolean> {
-  try {
-    await execa("ffmpeg", ["-version"]);
-    await execa("ffprobe", ["-version"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const caps: FfmpegCapabilities = {
   version: { major: 7, minor: 0, patch: 0, raw: "7.0" },
   hasLibx265: true,
@@ -53,7 +44,7 @@ let available = false;
 let src = "";
 
 beforeAll(async () => {
-  available = await haveFfmpeg();
+  available = ffmpegUsable();
   if (!available) return;
   dir = await mkdtemp(join(tmpdir(), "prestron-real-"));
   await writeFile(join(dir, "a.srt"), "1\n00:00:00,000 --> 00:00:01,000\nhi\n");

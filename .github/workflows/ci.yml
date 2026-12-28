@@ -54,6 +54,12 @@ jobs:
           echo "--- FFmpeg version on ${{ matrix.os }} ---"
           ffmpeg -version
 
+      - name: Install FFmpeg (macOS only)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          ffmpeg -version | head -1
+
       - name: Install dependencies
         run: npm ci
 
@@ -67,6 +73,9 @@ jobs:
         run: npm run format:check
 
       - name: Unit tests with coverage
+        # FFmpeg is installed on every OS in this matrix, so real-ffmpeg tests must run, not skip.
+        env:
+          PRESTRON_REQUIRE_FFMPEG: "1"
         run: npm run test:coverage
 
       - name: Build

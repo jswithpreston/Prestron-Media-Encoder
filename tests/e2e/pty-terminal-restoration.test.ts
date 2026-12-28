@@ -40,23 +40,41 @@ const BIN = `${process.cwd()}/dist/bin/prestron.js`;
 
 interface PtySession {
   pty: any;
+  pid: number;
   getOutput: () => string;
 }
 
-function createPtySession(args: string[]): PtySession {
+/** Per-session isolated HOME/XDG dirs so journal/state never leaks between tests or the dev machine. */
+async function makeIsolatedEnv(root: string): Promise<Record<string, string>> {
+  const home = await mkdtemp(`${root}/home-`);
+  return {
+    HOME: home,
+    XDG_STATE_HOME: `${home}/state`,
+    XDG_DATA_HOME: `${home}/data`,
+    XDG_CONFIG_HOME: `${home}/config`,
+    XDG_CACHE_HOME: `${home}/cache`,
+  };
+}
+
+function createPtySession(args: string[], extraEnv: Record<string, string> = {}): PtySession {
   const outputChunks: string[] = [];
 
   if (!pty) throw new Error("node-pty is not available");
+  // Ink stops redrawing the live UI when it detects CI (CI env var set), so the
+  // child must run as a real interactive terminal session would.
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    FORCE_COLOR: "1",
+    TERM: "xterm-256color",
+    ...extraEnv,
+  };
+  delete childEnv["CI"];
   const ptyProcess = pty.spawn("node", [BIN, ...args], {
     name: "xterm-256color",
     cols: 100,
     rows: 40,
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      FORCE_COLOR: "1",
-      TERM: "xterm-256color",
-    },
+    env: childEnv as Record<string, string>,
   });
 
   ptyProcess.on("data", (data: string) => {
@@ -65,6 +83,7 @@ function createPtySession(args: string[]): PtySession {
 
   return {
     pty: ptyProcess,
+    pid: ptyProcess.pid as number,
     getOutput: () => outputChunks.join(""),
   };
 }
@@ -132,12 +151,72 @@ async function sendAndWaitForRestore(
   });
 }
 
+async function sleep(ms: number): Promise<void> {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+/** Poll until `fn` returns a truthy value or the timeout elapses (returns the last value). */
+async function pollUntil<T>(fn: () => Promise<T>, timeoutMs: number, intervalMs = 100): Promise<T> {
+  const start = Date.now();
+  let last = await fn();
+  while (!last && Date.now() - start < timeoutMs) {
+    await sleep(intervalMs);
+    last = await fn();
+  }
+  return last;
+}
+
+/** PIDs of ffmpeg processes that are descendants of `rootPid` (ignores unrelated ffmpegs on the host). */
+async function ffmpegDescendants(rootPid: number): Promise<number[]> {
+  const ps = await execa("ps", ["-eo", "pid=,ppid=,comm="], { reject: false });
+  const kids = new Map<number, number[]>();
+  const names = new Map<number, string>();
+  for (const line of ps.stdout.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    names.set(pid, m[3] ?? "");
+    kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
+  }
+  const found: number[] = [];
+  const stack = [rootPid];
+  for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
+    for (const k of kids.get(cur) ?? []) {
+      if (names.get(k) === "ffmpeg") found.push(k);
+      stack.push(k);
+    }
+  }
+  return found;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function hasHevcEncoder(): Promise<boolean> {
+  const r = await execa("ffmpeg", ["-hide_banner", "-encoders"], { reject: false });
+  return /\blibx265\b/.test(r.stdout);
+}
+
+const hevcAvailable = await hasHevcEncoder();
+if (!hevcAvailable && process.env["PRESTRON_REQUIRE_FFMPEG"] === "1") {
+  throw new Error("PRESTRON_REQUIRE_FFMPEG=1 but ffmpeg has no libx265 encoder");
+}
+
 describe.skipIf(!pty)("PTY terminal restoration", () => {
   let tmpDir: string;
+  let stateRoot: string;
 
   beforeAll(async () => {
     tmpDir = await mkdtemp(`${tmpdir()}/prestron-pty-test-XXXXXX`);
     await mkdir(`${tmpDir}/Prestron-Encoded`, { recursive: true });
+    stateRoot = await mkdtemp(`${tmpdir()}/prestron-pty-state-XXXXXX`);
     // Generate a real ~15s video so an encode stays active long enough to
     // interrupt with SIGHUP mid-encode.
     const genFixture = async (videoArgs: string[]): Promise<void> => {
@@ -171,15 +250,16 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
   afterAll(async () => {
     try {
       await rm(tmpDir, { recursive: true, force: true });
+      await rm(stateRoot, { recursive: true, force: true });
     } catch {
       /* ignore */
     }
   });
 
   it("restores terminal on 'q' quit (cursor show, mouse disabled)", async () => {
-    const session = createPtySession([tmpDir]);
+    const session = createPtySession([tmpDir], await makeIsolatedEnv(stateRoot));
 
-    await waitForOutput(session, "Folder:", 15000);
+    await waitForOutput(session, "Folder:", 45000);
 
     const output = await sendAndWaitForRestore(session, "q");
 
@@ -188,9 +268,9 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
   }, 30000);
 
   it("restores terminal on SIGHUP signal (terminal window closed)", async () => {
-    const session = createPtySession([tmpDir]);
+    const session = createPtySession([tmpDir], await makeIsolatedEnv(stateRoot));
 
-    await waitForOutput(session, "Folder:", 15000);
+    await waitForOutput(session, "Folder:", 45000);
 
     session.pty.kill("SIGHUP");
 
@@ -220,9 +300,9 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
   }, 30000);
 
   it("restores terminal on SIGINT signal (Ctrl+C)", async () => {
-    const session = createPtySession([tmpDir]);
+    const session = createPtySession([tmpDir], await makeIsolatedEnv(stateRoot));
 
-    await waitForOutput(session, "Folder:", 15000);
+    await waitForOutput(session, "Folder:", 45000);
 
     session.pty.kill("SIGINT");
 
@@ -252,9 +332,9 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
   }, 30000);
 
   it("keeps mouse off at the prompt and enables it only inside an interactive panel", async () => {
-    const session = createPtySession([tmpDir]);
+    const session = createPtySession([tmpDir], await makeIsolatedEnv(stateRoot));
 
-    await waitForOutput(session, "Folder:", 15000);
+    await waitForOutput(session, "Folder:", 45000);
 
     // At idle prompt, mouse reporting must NOT be enabled
     expect(session.getOutput().includes("\x1b[?1006h")).toBe(false);
@@ -267,11 +347,16 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
     expect(session.getOutput().includes("\x1b[?1006h")).toBe(true);
 
     // Close panel with Escape
+    const mark = session.getOutput().length;
     session.pty.write("\x1b");
-    await new Promise((r) => setTimeout(r, 300));
 
-    // Mouse tracking should be disabled after closing panel
-    expect(session.getOutput().includes("\x1b[?1006l")).toBe(true);
+    // Mouse tracking should be disabled after closing panel (wait, don't sleep).
+    const disabled = await pollUntil(
+      () => Promise.resolve(session.getOutput().slice(mark).includes("\x1b[?1006l")),
+      10000,
+      50,
+    );
+    expect(disabled).toBe(true);
 
     const output = await sendAndWaitForRestore(session, "q");
     expect(endsWithRestoration(output)).toBe(true);
@@ -279,9 +364,9 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
   }, 30000);
 
   it("accepts mouse SGR sequences and disables mouse tracking on exit", async () => {
-    const session = createPtySession([tmpDir]);
+    const session = createPtySession([tmpDir], await makeIsolatedEnv(stateRoot));
 
-    await waitForOutput(session, "Folder:", 15000);
+    await waitForOutput(session, "Folder:", 45000);
 
     // Open a panel to enable mouse tracking
     session.pty.write("/profile\r");
@@ -305,31 +390,47 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
     session.pty.kill();
   }, 30000);
 
-  it("SIGHUP during an active encode kills ffmpeg and removes the .part file", async () => {
-    const session = createPtySession(["encode", tmpDir, "--yes"]);
+  it.skipIf(!hevcAvailable)(
+    "SIGHUP during an active encode kills ffmpeg and removes the .part file",
+    async () => {
+      const session = createPtySession(
+        ["encode", tmpDir, "--yes"],
+        await makeIsolatedEnv(stateRoot),
+      );
+      const outDir = `${tmpDir}/Prestron-Encoded`;
+      const listParts = async () => (await readdir(outDir)).filter((f) => f.endsWith(".part"));
 
-    // Wait until the encode is actively running (ffmpeg spawned).
-    await waitForOutput(session, "Encoding:", 30000);
+      // Evidence the encode really started: ffmpeg is writing a .part file.
+      const started = await pollUntil(async () => (await listParts()).length > 0, 30000);
+      if (!started) {
+        throw new Error(
+          `Encode never produced a .part file. Output tail: ${JSON.stringify(session.getOutput().slice(-500))}`,
+        );
+      }
 
-    // ffmpeg must be running mid-encode before we hang up the terminal.
-    const before = await execa("pgrep", ["-x", "ffmpeg"], { reject: false });
-    expect(before.stdout.trim()).not.toBe("");
+      // ffmpeg descendants of THIS session only (other ffmpegs on the host are ignored).
+      const ffmpegPids = await pollUntil(async () => {
+        const p = await ffmpegDescendants(session.pid);
+        return p.length > 0 ? p : null;
+      }, 10000);
+      if (!ffmpegPids) throw new Error("no ffmpeg child process found under the PTY session");
+      const pids: number[] = ffmpegPids;
 
-    // Simulate the terminal window being closed (SIGHUP).
-    session.pty.kill("SIGHUP");
+      // Simulate the terminal window being closed (SIGHUP).
+      session.pty.kill("SIGHUP");
 
-    // Give cleanup (SIGTERM ffmpeg, unlink .part) time to run.
-    await new Promise((r) => setTimeout(r, 2000));
+      // Cleanup (SIGTERM ffmpeg, unlink .part) must complete.
+      const ffmpegGone = await pollUntil(
+        () => Promise.resolve(pids.every((p) => !isAlive(p))),
+        15000,
+      );
+      expect(ffmpegGone).toBe(true);
 
-    // No ffmpeg process may remain orphaned after the hangup.
-    const after = await execa("pgrep", ["-x", "ffmpeg"], { reject: false });
-    expect(after.stdout.trim()).toBe("");
+      const partsGone = await pollUntil(async () => (await listParts()).length === 0, 15000);
+      expect(partsGone).toBe(true);
 
-    // No .part file may be left behind in Prestron-Encoded.
-    const encoded = await readdir(`${tmpDir}/Prestron-Encoded`);
-    const partFiles = encoded.filter((f) => f.endsWith(".part"));
-    expect(partFiles).toHaveLength(0);
-
-    session.pty.kill();
-  }, 40000);
+      session.pty.kill();
+    },
+    90000,
+  );
 });
