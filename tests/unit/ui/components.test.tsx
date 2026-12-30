@@ -76,6 +76,18 @@ describe("ResultsTable", () => {
     expect(frame).toContain("skipped");
   });
 
+  it("shows an interrupted file as interrupted, not skipped", () => {
+    const { lastFrame } = render(
+      React.createElement(ResultsTable, {
+        results: [makeResult({ state: "interrupted", outputSizeBytes: null })],
+        outputDir: "/media/Prestron-Encoded",
+      }),
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("0 skipped, 1 interrupted");
+    expect(frame).toContain("prestron resume");
+  });
+
   it("shows output directory", () => {
     const { lastFrame } = render(
       React.createElement(ResultsTable, {

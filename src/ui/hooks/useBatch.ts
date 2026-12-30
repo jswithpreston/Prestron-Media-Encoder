@@ -47,7 +47,8 @@ import { ExitError } from "../../cli/errors.js";
 
 export type BatchPhase = "idle" | "scanning" | "probing" | "ready" | "encoding" | "done" | "error";
 
-export type FilePhase = "pending" | "encoding" | "verifying" | "done" | "failed" | "skipped";
+export type FilePhase =
+  "pending" | "encoding" | "verifying" | "done" | "failed" | "skipped" | "interrupted";
 
 export interface BatchFile {
   path: string;
@@ -428,7 +429,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
               const idx = indexMap[i];
               if (idx === undefined) return;
               patchFile(idx, {
-                phase: r.status === "interrupted" ? "pending" : r.status,
+                phase: r.status,
                 outputSizeBytes: r.outputSizeBytes,
                 error: r.status === "failed" ? (r.error ?? "Encode failed") : null,
                 progress: null,

@@ -15,7 +15,7 @@ export interface FileResult {
   outputPath: string | null;
   sourceSizeBytes: number;
   outputSizeBytes: number | null;
-  state: "done" | "failed" | "skipped";
+  state: "done" | "failed" | "skipped" | "interrupted";
   error?: string | undefined;
   durationMs?: number | undefined;
 }
@@ -52,6 +52,8 @@ export function ResultsTable({ results, outputDir }: ResultsTableProps): React.R
   const failed = results.filter((r) => r.state === "failed");
   const skipped = results.filter((r) => r.state === "skipped");
 
+  const interrupted = results.filter((r) => r.state === "interrupted");
+
   const totalSrc = done.reduce((acc, r) => acc + r.sourceSizeBytes, 0);
   const totalOut = done.reduce((acc, r) => acc + (r.outputSizeBytes ?? 0), 0);
 
@@ -63,6 +65,7 @@ export function ResultsTable({ results, outputDir }: ResultsTableProps): React.R
           {" "}
           — {String(done.length)} done, {String(failed.length)} failed, {String(skipped.length)}{" "}
           skipped
+          {interrupted.length > 0 ? `, ${String(interrupted.length)} interrupted` : ""}
         </Text>
       </Box>
 
@@ -97,6 +100,14 @@ export function ResultsTable({ results, outputDir }: ResultsTableProps): React.R
               </Text>
             </Box>
           )}
+        </Box>
+      ))}
+
+      {/* Interrupted files */}
+      {interrupted.map((r, i) => (
+        <Box key={i}>
+          <Text color="yellow">⏸ </Text>
+          <Text>{basename(r.sourcePath)} (interrupted; continue with prestron resume)</Text>
         </Box>
       ))}
 

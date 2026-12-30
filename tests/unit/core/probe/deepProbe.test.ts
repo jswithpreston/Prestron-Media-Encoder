@@ -77,6 +77,45 @@ describe("deep probe metrics and fixtures", () => {
     expect(info.video.colorPrimaries).toBe("bt2020");
   });
 
+  it("hdr10: reads static metadata from the first frame when the stream lists none", async () => {
+    const stream = readFileSync(join(FIXTURES, "hdr10.json"), "utf8");
+    const frame = JSON.stringify({
+      frames: [
+        {
+          side_data_list: [
+            {
+              side_data_type: "Mastering display metadata",
+              red_x: "34000/50000",
+              red_y: "16000/50000",
+              green_x: "13250/50000",
+              green_y: "34500/50000",
+              blue_x: "7500/50000",
+              blue_y: "3000/50000",
+              white_point_x: "15635/50000",
+              white_point_y: "16450/50000",
+              min_luminance: "1/10000",
+              max_luminance: "10000000/10000",
+            },
+            { side_data_type: "Content light level metadata", max_content: 1000, max_average: 400 },
+          ],
+        },
+      ],
+    });
+    const runner: ProcessRunner = {
+      run: (_bin, args) =>
+        Promise.resolve({
+          stdout: args.includes("-show_frames") ? frame : stream,
+          stderr: "",
+          exitCode: 0,
+        }),
+    };
+    const info = await probeFile("/fake/hdr10.mkv", runner);
+    expect(info.video.masteringDisplay).toBe(
+      "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+    );
+    expect(info.video.maxCll).toBe("1000,400");
+  });
+
   it("dolby-vision: detects Dolby Vision from side data", async () => {
     const info = await probeFile("/fake/dovi.mp4", fixtureRunner("dolby-vision.json"));
     expect(info.video.isDolbyVision).toBe(true);

@@ -41,7 +41,8 @@ export function ResultsScreen({ batchState, onDone }: ResultsScreenProps): React
     outputPath: f.plan?.outputFile ?? null,
     sourceSizeBytes: f.sourceSizeBytes,
     outputSizeBytes: f.outputSizeBytes,
-    state: f.phase === "done" ? "done" : f.phase === "skipped" ? "skipped" : "failed",
+    state:
+      f.phase === "done" || f.phase === "skipped" || f.phase === "interrupted" ? f.phase : "failed",
     error: f.error ?? undefined,
   }));
 
