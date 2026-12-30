@@ -203,7 +203,8 @@ describe("real ffmpeg: segmented encode, abort, resume", () => {
       },
     });
     expect(s3.results[0]?.status, s3.results[0]?.error).toBe("done");
-    expect(s3.results[0]?.warnings?.join(" ")).toMatch(/reused 2 of/);
+    expect(s3.results[0]?.notes?.join(" ")).toMatch(/reused 2 of/);
+    expect(s3.results[0]?.warnings?.join(" ") ?? "").not.toMatch(/reused/);
     // segments 0 and 1 were not encoded again
     expect(resumedPoints).not.toContain("segment:0:start");
     expect(resumedPoints).not.toContain("segment:1:start");

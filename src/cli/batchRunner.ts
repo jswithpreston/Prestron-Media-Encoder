@@ -255,6 +255,11 @@ export interface FileRunResult {
   error?: string | undefined;
   /** Non-fatal findings (plan warnings, verify warnings). */
   warnings?: string[] | undefined;
+  /**
+   * Informational notes that are not problems (e.g. how many verified segments a resume
+   * reused). Reported as info lines, never as warnings.
+   */
+  notes?: string[] | undefined;
 }
 
 export interface RunEvents {
@@ -400,7 +405,8 @@ async function tryPromotePartial(
       ...base,
       status: "done",
       outputSizeBytes: size,
-      warnings: ["promoted verified .part from the previous run", ...(v.warnings ?? [])],
+      notes: ["promoted verified .part from the previous run"],
+      ...(v.warnings?.length ? { warnings: v.warnings } : {}),
     };
   } catch (err) {
     if (err instanceof StateTransitionError) throw err;
@@ -537,6 +543,7 @@ async function processFile(
     o.events?.onProgress?.(index, p);
   };
   const extraWarnings: string[] = [];
+  const notes: string[] = [];
 
   try {
     let encoded = false;
@@ -562,7 +569,9 @@ async function processFile(
       if (seg.status === "failed") return await fail(seg.error);
       if (seg.status === "ok") {
         encoded = true;
-        extraWarnings.push(...seg.warnings);
+        // The segment encoder reports its "resumed: reused N of M" line as a warning;
+        // it is informational, so it is surfaced as a note instead.
+        for (const w of seg.warnings) (isResumeNote(w) ? notes : extraWarnings).push(w);
       } else {
         extraWarnings.push(`not resumable, encoding the whole file: ${seg.reason}`);
       }
@@ -656,12 +665,18 @@ async function processFile(
       status: "done",
       outputSizeBytes,
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
     };
   } catch (err) {
     if (err instanceof StateTransitionError) throw err;
     if (controller.signal.aborted) return await markInterrupted();
     return await fail(errMsg(err));
   }
+}
+
+/** True for the segment encoder's informational "resumed: reused N of M ..." line. */
+export function isResumeNote(message: string): boolean {
+  return /^resumed: reused \d+ of \d+ /.test(message);
 }
 
 /** Compute the batch status from final job states. */

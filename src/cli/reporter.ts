@@ -127,6 +127,8 @@ export class Reporter {
         outputBytes: r.outputSizeBytes,
         ...(r.error ? { error: r.error } : {}),
         ...(r.warnings?.length ? { warnings: r.warnings } : {}),
+        // Additive (schemaVersion 1 stays compatible): informational lines, not warnings.
+        ...(r.notes?.length ? { notes: r.notes } : {}),
       });
       if (r.status === "failed") this.err(`FAILED: ${name}: ${this.shortError(r.error)}\n`);
       return;
@@ -135,6 +137,8 @@ export class Reporter {
     switch (r.status) {
       case "done":
         if (!this.o.quiet) {
+          for (const n of r.notes ?? [])
+            this.out(`${clear}  note: ${basename(r.outputPath)}: ${n}\n`);
           for (const w of r.warnings ?? [])
             this.out(`${clear}  warning: ${basename(r.outputPath)}: ${w}\n`);
           this.out(

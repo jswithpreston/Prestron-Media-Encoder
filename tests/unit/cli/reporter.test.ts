@@ -132,3 +132,42 @@ describe("--quiet", () => {
     expect(out.join("")).toContain("saved 488.3 KB (50.0% smaller)");
   });
 });
+
+describe("informational notes", () => {
+  const withNote: FileRunResult = {
+    ...result,
+    notes: ["resumed: reused 2 of 5 verified segment(s)"],
+    warnings: ["real problem"],
+  };
+
+  it("text mode prints notes as 'note:' lines, not warnings", () => {
+    const { r, out } = harness({});
+    r.fileEnd(withNote);
+    const text = out.join("");
+    expect(text).toContain("  note: a.mkv: resumed: reused 2 of 5 verified segment(s)");
+    expect(text).not.toMatch(/warning: .*reused/);
+    expect(text).toContain("warning: a.mkv: real problem");
+  });
+
+  it("--quiet hides notes", () => {
+    const { r, out } = harness({ quiet: true });
+    r.fileEnd(withNote);
+    expect(out.join("")).not.toContain("note:");
+  });
+
+  it("JSON file_end carries notes in an additive field, separate from warnings", () => {
+    const { r, out } = harness({ json: true });
+    r.fileEnd(withNote);
+    const ev = JSON.parse(out.join("").trim()) as Record<string, unknown>;
+    expect(ev["schemaVersion"]).toBe(NDJSON_SCHEMA_VERSION);
+    expect(ev["notes"]).toEqual(["resumed: reused 2 of 5 verified segment(s)"]);
+    expect(ev["warnings"]).toEqual(["real problem"]);
+  });
+
+  it("omits the notes field when there are none", () => {
+    const { r, out } = harness({ json: true });
+    r.fileEnd(result);
+    const ev = JSON.parse(out.join("").trim()) as Record<string, unknown>;
+    expect(ev).not.toHaveProperty("notes");
+  });
+});
