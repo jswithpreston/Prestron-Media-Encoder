@@ -570,6 +570,8 @@ async function processFile(
     if (injected) verifyResult = { ok: false, failedCheck: injected };
 
     if (!verifyResult.ok) {
+      // An abort kills the decode test: that is an interruption, not a bad output.
+      if (controller.signal.aborted) return await markInterrupted();
       return await fail(`Verify failed: ${verifyResult.failedCheck ?? "unknown"}`);
     }
     await hook?.("verify:done");
