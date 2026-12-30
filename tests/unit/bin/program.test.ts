@@ -32,6 +32,7 @@ describe("bin argument routing", () => {
         "resume",
         "status",
         "verify",
+        "clean",
         "report",
         "profiles",
       ]),

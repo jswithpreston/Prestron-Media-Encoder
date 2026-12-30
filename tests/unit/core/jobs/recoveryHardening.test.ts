@@ -158,14 +158,48 @@ describe("recoverFolder hardening", () => {
     expect(j?.attempts).toBe(1);
   });
 
-  it("requeues done jobs whose output size differs from the recorded size", async () => {
-    const job = makeJob("e.mkv");
-    await writeFile(job.outputPath, "12345");
+  function finish(job: Job, outputSize: number): void {
     store.transitionJobState(job.id, "pending", "encoding");
     store.transitionJobState(job.id, "encoding", "verifying");
-    store.transitionJobState(job.id, "verifying", "done", { outputSize: 999 });
+    store.transitionJobState(job.id, "verifying", "done", { outputSize });
+  }
+
+  it("refreshes outputSize (no re-queue) when a done output exists but changed size", async () => {
+    const job = makeJob("e.mkv");
+    await writeFile(job.outputPath, "12345");
+    finish(job, 999);
     const report = await recoverFolder(store, root);
-    expect(report.missingOutputsRequeued).toContain(job.sourcePath);
+    expect(report.missingOutputsRequeued).not.toContain(job.sourcePath);
+    expect(report.outputSizesRefreshed).toEqual([job.sourcePath]);
+    const after = store.getJob(job.id);
+    expect(after?.state).toBe("done");
+    expect(after?.outputSize).toBe(5);
+    expect(after?.attempts).toBe(job.attempts);
+  });
+
+  it("requeues done jobs whose output is empty or missing", async () => {
+    const empty = makeJob("empty.mkv");
+    await writeFile(empty.outputPath, "");
+    finish(empty, 100);
+    const missing = makeJob("missing.mkv");
+    finish(missing, 100);
+    const report = await recoverFolder(store, root);
+    expect(report.missingOutputsRequeued).toEqual(
+      expect.arrayContaining([empty.sourcePath, missing.sourcePath]),
+    );
+    expect(report.outputSizesRefreshed).toEqual([]);
+    expect(store.getJob(empty.id)?.state).toBe("pending");
+    expect(store.getJob(missing.id)?.state).toBe("pending");
+  });
+
+  it("leaves a done job alone when its output size matches", async () => {
+    const job = makeJob("same.mkv");
+    await writeFile(job.outputPath, "abc");
+    finish(job, 3);
+    const report = await recoverFolder(store, root);
+    expect(report.outputSizesRefreshed).toEqual([]);
+    expect(report.missingOutputsRequeued).toEqual([]);
+    expect(store.getJob(job.id)?.state).toBe("done");
   });
 
   it("keeps verifiable .part files only when requested", async () => {

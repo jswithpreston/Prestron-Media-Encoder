@@ -86,7 +86,7 @@ export interface SkippedCounts {
 /** Accepted video file extensions (lower-case). */
 // ".ts" (MPEG transport stream) is kept for backward compatibility; TypeScript sources named
 // "*.ts" in a scanned media folder are rare, and the user selects the folder explicitly.
-const VIDEO_EXTENSIONS = new Set([
+export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set([
   ".mkv",
   ".mp4",
   ".m4v",

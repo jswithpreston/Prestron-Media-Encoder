@@ -111,6 +111,13 @@ export interface JournalStore {
    */
   resetJobToPending(id: string): void;
 
+  /**
+   * Delete a job row (used by `prestron clean` for rows whose source is gone).
+   * Refuses jobs in encoding/verifying. Returns true when a row was removed.
+   * Optional capability.
+   */
+  deleteJob?(id: string): boolean;
+
   /** Persist encode progress for resume/ETA display. Optional capability. */
   updateJobProgress?(id: string, progressPct: number, at?: number): void;
 

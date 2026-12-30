@@ -209,8 +209,11 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     }
     for (const p of session.recovery.missingOutputsRequeued) {
       reporter.info(
-        `  [Recovery] Output missing for previously completed job; re-queued: ${basename(p)}`,
+        `  [Recovery] Output missing or empty for previously completed job; re-queued: ${basename(p)}`,
       );
+    }
+    for (const p of session.recovery.outputSizesRefreshed) {
+      reporter.info(`  [Recovery] Output size changed; journal updated: ${basename(p)}`);
     }
     for (const p of session.recovery.jobsRequeued) {
       reporter.info(`  [Recovery] Re-queued job: ${basename(p)}`);

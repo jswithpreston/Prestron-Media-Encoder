@@ -16,6 +16,7 @@ import {
   makeProfilesCommand,
   makeStatusCommand,
   makeVerifyCommand,
+  makeCleanCommand,
   ExitError,
 } from "../cli/index.js";
 import { getCapabilities } from "../cli/getCapabilities.js";
@@ -58,6 +59,7 @@ ${EXIT_CODES_HELP}`,
     .addCommand(makeResumeCommand())
     .addCommand(makeStatusCommand())
     .addCommand(makeVerifyCommand())
+    .addCommand(makeCleanCommand())
     .addCommand(makeReportCommand())
     .addCommand(makeProfilesCommand());
 
