@@ -189,15 +189,28 @@ export function findLatestBatch(store: JournalStore, rootDir: string): Batch | u
 // Disk check
 // ---------------------------------------------------------------------------
 
-/** Check free space once per distinct output directory (sum of its sources). */
+/**
+ * Check free space once per distinct output directory.
+ *
+ * Need per dir = sum of its sources (outputs are assumed no larger than sources), plus
+ * the largest segmented source: during the final mux of a segmented encode, its segment
+ * files and the joined output exist together (~2x that output). Files run one at a time
+ * and segments are removed after each promote, so only one such peak counts.
+ */
 export async function checkDiskPerOutputDir(
   files: RunFile[],
+  resumable: boolean | null | undefined = null,
 ): Promise<{ ok: boolean; messages: string[]; failure?: string }> {
   const perDir = new Map<string, number>();
+  const segPeak = new Map<string, number>();
   for (const f of files) {
     const dir = f.plan.estimatedOutputDir;
     perDir.set(dir, (perDir.get(dir) ?? 0) + f.sourceSizeBytes);
+    if (shouldSegment(f.plan, f.mediaInfo, resumable)) {
+      segPeak.set(dir, Math.max(segPeak.get(dir) ?? 0, f.sourceSizeBytes));
+    }
   }
+  for (const [dir, extra] of segPeak) perDir.set(dir, (perDir.get(dir) ?? 0) + extra);
   const messages: string[] = [];
   for (const [dir, bytes] of perDir) {
     const r = await checkDiskSpace(dir, bytes);

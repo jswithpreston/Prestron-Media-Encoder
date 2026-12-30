@@ -156,7 +156,9 @@ state IN ('pending','encoding','verified','failed')
 | Final verify fails                                         | Job `failed`, segments removed, retry re-encodes everything    |
 
 Disk: during the mux the segments and the final `.part` coexist, so a resumable job needs
-roughly twice the output size of free space at the end.
+roughly twice the output size of free space at the end. The pre-encode disk check
+(`checkDiskPerOutputDir`) accounts for this: per output folder it requires the sum of the
+sources plus the largest source that will be segmented.
 
 ## Not covered
 

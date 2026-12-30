@@ -387,7 +387,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           setState((s) => ({ ...s, recoveryMessages: recMsgs }));
         }
 
-        const disk = await checkDiskPerOutputDir(runFiles);
+        const disk = await checkDiskPerOutputDir(runFiles, options.resumable);
         if (!disk.ok) throw new Error(disk.failure ?? "Insufficient disk space");
 
         const summary = await runBatch({

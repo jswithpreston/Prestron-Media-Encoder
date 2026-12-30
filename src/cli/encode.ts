@@ -320,7 +320,7 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     }
 
     // --- Disk space: once per distinct output dir ---
-    const disk = await checkDiskPerOutputDir(runFiles);
+    const disk = await checkDiskPerOutputDir(runFiles, options.resumable);
     if (!disk.ok) {
       throw new ExitError(EXIT_DISK, `\nError: ${disk.failure ?? "Insufficient disk space"}`);
     }
