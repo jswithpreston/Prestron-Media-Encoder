@@ -14,13 +14,41 @@ const BRANDING = "Encoded by PrestonCash";
 const INPUT_PREFIX = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", "-n"];
 
 /** `-c:a <codec> [-b:a Nk] [codec-specific]` for a transcoded audio recipe. */
-function audioCodecArgs(a: NonNullable<EncodePlan["audio"]>): string[] {
+export function audioCodecArgs(a: NonNullable<EncodePlan["audio"]>): string[] {
   const out = ["-c:a", a.codec];
   if (a.codec === "flac") out.push("-compression_level", "8");
   if (a.codec === "libopus") out.push("-vbr", "on");
   if (a.bitrateKbps !== undefined && a.codec !== "flac") {
     out.push("-b:a", `${String(a.bitrateKbps)}k`);
   }
+  return out;
+}
+
+/** Branding tags (`-metadata comment=... encoding_tool=...`) the source does not already carry. */
+export function brandingArgs(
+  plan: Pick<EncodePlan, "brandingEnabled" | "brandingSkipTags">,
+): string[] {
+  if (!plan.brandingEnabled) return [];
+  const skip = new Set(plan.brandingSkipTags ?? []);
+  const out: string[] = [];
+  if (!skip.has("comment")) out.push("-metadata", `comment=${BRANDING}`);
+  if (!skip.has("encoding_tool")) out.push("-metadata", `encoding_tool=${BRANDING}`);
+  return out;
+}
+
+/**
+ * Encoder arguments for output video stream 0 of an encode plan:
+ * `-c:v:0 <codec> -crf N -preset P -pix_fmt F [-x265-params ..] [colour args] <fps mode>`.
+ * Shared by the whole-file encode and the per-segment encode (docs/segment-resume.md).
+ */
+export function videoEncodeArgs(
+  plan: Pick<EncodePlan, "profile" | "extraVideoArgs" | "fpsModeFlag" | "fpsModeValue">,
+): string[] {
+  const out = ["-c:v:0", plan.profile.codec, "-crf", String(plan.profile.crf)];
+  out.push("-preset", plan.profile.preset, "-pix_fmt", plan.profile.pixFmt);
+  if (plan.profile.x265Params) out.push("-x265-params", plan.profile.x265Params);
+  if (plan.extraVideoArgs) out.push(...plan.extraVideoArgs);
+  out.push(plan.fpsModeFlag, plan.fpsModeValue);
   return out;
 }
 
@@ -49,11 +77,7 @@ function buildAudioArgs(plan: EncodePlan): string[] {
   } else {
     args.push("-vn");
   }
-  if (plan.brandingEnabled) {
-    const skip = new Set(plan.brandingSkipTags ?? []);
-    if (!skip.has("comment")) args.push("-metadata", `comment=${BRANDING}`);
-    if (!skip.has("encoding_tool")) args.push("-metadata", `encoding_tool=${BRANDING}`);
-  }
+  args.push(...brandingArgs(plan));
   args.push("-f", plan.audio?.muxer ?? "opus", plan.partFile);
   return args;
 }
@@ -129,13 +153,7 @@ export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[]
 
   // Output video stream 0 is the primary stream: the encoder (encode) or copy.
   if (plan.videoAction === "encode") {
-    args.push("-c:v:0", plan.profile.codec, "-crf", String(plan.profile.crf));
-    args.push("-preset", plan.profile.preset, "-pix_fmt", plan.profile.pixFmt);
-    if (plan.profile.x265Params) {
-      args.push("-x265-params", plan.profile.x265Params);
-    }
-    if (plan.extraVideoArgs) args.push(...plan.extraVideoArgs);
-    args.push(plan.fpsModeFlag, plan.fpsModeValue);
+    args.push(...videoEncodeArgs(plan));
   } else {
     args.push("-c:v:0", "copy");
   }
@@ -145,11 +163,7 @@ export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[]
     if (v.attachedPic) args.push(`-disposition:v:${outIdx}`, "attached_pic");
   });
 
-  if (plan.brandingEnabled) {
-    const skip = new Set(plan.brandingSkipTags ?? []);
-    if (!skip.has("comment")) args.push("-metadata", `comment=${BRANDING}`);
-    if (!skip.has("encoding_tool")) args.push("-metadata", `encoding_tool=${BRANDING}`);
-  }
+  args.push(...brandingArgs(plan));
 
   args.push("-f", "matroska", plan.partFile);
 
