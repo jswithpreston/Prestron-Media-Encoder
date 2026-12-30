@@ -80,7 +80,7 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -n
 ffmpeg ... -protocol_whitelist file -itsoffset <v0> -f concat -i <dir>/list.ffconcat
            -protocol_whitelist file -i <source>
   -map 0:v:0 [-map 1:<cover art / extra video>] -map 1:a? (-map 1:<sub>... | -map 1:s?) -map 1:t?
-  -map_chapters 1 -map_metadata 1 -map_metadata:s:v:0 1:s:<primary> -metadata:s:v:0 encoder=
+  -map_chapters 1 -map_metadata 1
   (-c:a copy | audio recipe) -c:s.. -c:t copy -c:v:0 copy [-c:v:K copy -disposition ..]
   [branding] -f matroska <output>.part
 ```
@@ -165,3 +165,8 @@ roughly twice the output size of free space at the end.
 - Sources whose first video frame is not at the container start can show a sub-frame
   timestamp difference at the first boundary compared with a whole-file encode (seen as
   8 ms on a synthetic offset file); this is far inside the verify tolerance.
+- Per-stream tags of the source's primary video stream (a video `title` or `language`) are
+  not carried over in the segmented path. Mapping them with `-map_metadata:s:v:0` turns off
+  ffmpeg's automatic per-stream tag copy for every other stream, which drops attachment
+  file names and makes the Matroska mux fail. Global tags, chapters and all audio,
+  subtitle and attachment stream tags are kept.

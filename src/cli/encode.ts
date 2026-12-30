@@ -221,6 +221,14 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     for (const s of session.recovery.pidsSkipped) {
       reporter.info(`  [Recovery] Did not signal PID ${String(s.pid)}: ${s.reason}`);
     }
+    for (const r of session.recovery.resumableJobs) {
+      reporter.info(
+        `  [Recovery] Resumable: ${basename(r.sourcePath)} (${String(r.verified)}/${String(r.total)} segments verified)`,
+      );
+    }
+    for (const d of session.recovery.segmentDirsRemoved) {
+      reporter.info(`  [Recovery] Removed segment checkpoints: ${basename(d)}`);
+    }
     for (const pid of session.recovery.pidsStillRunning) {
       reporter.error(`  [Recovery] ffmpeg PID ${String(pid)} from a previous run is still running`);
     }
@@ -295,6 +303,7 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
       controller,
       runner: execaRunner,
       verifiablePartials: session.recovery.verifiablePartials,
+      resumable: options.resumable,
       events: {
         onFileStart: (i, f) => {
           reporter.fileStart(i, f.plan.sourceFile, f.plan.outputFile);
@@ -464,7 +473,15 @@ export function addPlanningOptions(cmd: Command): Command {
     .option("--force", "Encode even if source is already HEVC/AV1/VP9")
     .option("--overwrite", "Overwrite existing output files")
     .option("--naming-template <tpl>", "Output file naming template")
-    .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag");
+    .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag")
+    .option(
+      "--resumable",
+      "Encode video in checkpointed segments so an interrupted file resumes mid-file (default: on for video over 20 min)",
+    )
+    .option(
+      "--no-resumable",
+      "Always encode each file in one pass (restart from zero if interrupted)",
+    );
 }
 
 export function makeEncodeCommand(): Command {

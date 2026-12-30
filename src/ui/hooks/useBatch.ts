@@ -126,6 +126,7 @@ function toNormalized(o: BatchOptions, profileOverride?: ProfileName): Normalize
     namingTemplate: null,
     branding: o.brandingEnabled !== false,
     kind: o.kind ?? null,
+    resumable: null,
   };
 }
 
@@ -396,6 +397,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           controller,
           runner: execaRunner,
           verifiablePartials: session.recovery.verifiablePartials,
+          resumable: options.resumable,
           events: {
             onFileStart: (i) => {
               const idx = indexMap[i];

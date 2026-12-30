@@ -19,6 +19,11 @@ export interface NormalizedOptions {
   branding: boolean;
   /** Chosen media kind (applies the kind preset); null = classifier decides. */
   kind: MediaKind | null;
+  /**
+   * Segment-based checkpointing (mid-file resume). null = auto: on for video longer
+   * than 20 minutes, off otherwise; never for audio-only or copy plans.
+   */
+  resumable: boolean | null;
 }
 
 export const DEFAULT_OPTIONS: NormalizedOptions = {
@@ -30,6 +35,7 @@ export const DEFAULT_OPTIONS: NormalizedOptions = {
   namingTemplate: null,
   branding: true,
   kind: null,
+  resumable: null,
 };
 
 export interface RawOptionFlags {
@@ -42,6 +48,8 @@ export interface RawOptionFlags {
   namingTemplate?: string | undefined;
   /** commander's `--no-branding` yields `branding: false`. */
   branding?: boolean | undefined;
+  /** `--resumable` / `--no-resumable`. */
+  resumable?: boolean | undefined;
 }
 
 const PRESET_NAMES: readonly string[] = [...PRESETS];
@@ -94,6 +102,7 @@ export function normalizeOptions(
     namingTemplate: raw.namingTemplate ?? base.namingTemplate,
     branding: raw.branding ?? base.branding,
     kind: raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind,
+    resumable: raw.resumable ?? base.resumable,
   };
 }
 
@@ -133,6 +142,7 @@ export function parseStoredOptions(json: string | undefined): NormalizedOptions 
     namingTemplate: str(o["namingTemplate"]),
     branding: (o["branding"] ?? o["brandingEnabled"]) !== false,
     kind: typeof o["kind"] === "string" && isMediaKind(o["kind"]) ? o["kind"] : null,
+    resumable: typeof o["resumable"] === "boolean" ? o["resumable"] : null,
   };
 }
 

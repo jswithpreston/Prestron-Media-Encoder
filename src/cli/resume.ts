@@ -135,7 +135,8 @@ export function makeResumeCommand(): Command {
             const so = info.storedOptions;
             console.log(
               `Stored options: kind=${so.kind ?? "auto"} profile=${so.profile} crf=${so.crf === null ? "auto" : String(so.crf)} ` +
-                `preset=${so.preset ?? "auto"} force=${String(so.force)} overwrite=${String(so.overwrite)}`,
+                `preset=${so.preset ?? "auto"} force=${String(so.force)} overwrite=${String(so.overwrite)} ` +
+                `resumable=${so.resumable === null ? "auto" : String(so.resumable)}`,
             );
           }
           for (const r of info.wouldRequeue) {
