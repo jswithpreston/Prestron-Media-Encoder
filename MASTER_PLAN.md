@@ -15,22 +15,22 @@ This plan replaces nothing: `AUDIT.md` holds the findings and designs, `docs/roa
 
 **2026-12-30**: Claude-owned tasks of Phases 1-5 built on branch `plan-integration` (PR #2, stacked on PR #1).
 
-| Item                                                                                            | State                                                                                                  |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| 0.1 macOS CI                                                                                    | macOS runner never started on PRs (queued until cancelled); macOS now runs on pushes to `main` only    |
-| 0.2 full ffmpeg                                                                                 | Done on the dev machine (ffmpeg 9.0.3 with libx265, libopus, flac, aac, mp3)                           |
-| 0.3 real encode                                                                                 | Done by Claude: HEVC 10-bit encode, verify and promote on generated clips                              |
-| 0.4 TUI by hand, 0.6 merge                                                                      | Waiting on you                                                                                         |
-| 1.2 `prestron doctor`, 1.3 `validate:kinds`                                                     | Built; naming bug found by 1.3 fixed                                                                   |
-| 1.1, 1.4 real test set                                                                          | Waiting on you                                                                                         |
-| 2.1-2.6 segment resume                                                                          | Built; real interrupt + resume verified on ffmpeg 9; fixing failures on ffmpeg 4.4 and 8.0 found by CI |
-| 2.7 real movie interrupt test                                                                   | Waiting on you                                                                                         |
-| 3.1 actionable kind options, 3.2 folder memory, 3.3 config, 3.5 music folder templates and tags | Built                                                                                                  |
-| 3.4 picker auto-open                                                                            | Needs your decision                                                                                    |
-| 4.1-4.5 hardening                                                                               | Built                                                                                                  |
-| 4.6 coverage                                                                                    | Not started                                                                                            |
-| 5.4 docs, 5.5 completion                                                                        | Built                                                                                                  |
-| 5.1-5.3, 5.6-5.7 release                                                                        | Waiting on you                                                                                         |
+| Item                                                                                            | State                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.1 macOS CI                                                                                    | macOS runner never started on PRs (queued until cancelled); macOS now runs on pushes to `main` only                                         |
+| 0.2 full ffmpeg                                                                                 | Done on the dev machine (ffmpeg 9.0.3 with libx265, libopus, flac, aac, mp3)                                                                |
+| 0.3 real encode                                                                                 | Done by Claude: HEVC 10-bit encode, verify and promote on generated clips                                                                   |
+| 0.4 TUI by hand, 0.6 merge                                                                      | Waiting on you                                                                                                                              |
+| 1.2 `prestron doctor`, 1.3 `validate:kinds`                                                     | Built; naming bug found by 1.3 fixed                                                                                                        |
+| 1.1, 1.4 real test set                                                                          | Waiting on you                                                                                                                              |
+| 2.1-2.6 segment resume                                                                          | Built; verified on ffmpeg 4.4, 8.0 (podman Ubuntu images) and 9; fixed duplicate-frame bug at the first cut; disk check counts the mux peak |
+| 2.7 real movie interrupt test                                                                   | Waiting on you                                                                                                                              |
+| 3.1 actionable kind options, 3.2 folder memory, 3.3 config, 3.5 music folder templates and tags | Built                                                                                                                                       |
+| 3.4 picker auto-open                                                                            | Needs your decision                                                                                                                         |
+| 4.1-4.5 hardening                                                                               | Built                                                                                                                                       |
+| 4.6 coverage                                                                                    | Done: src/cli 90%, src/ui 85% lines; thresholds raised                                                                                      |
+| 5.4 docs, 5.5 completion                                                                        | Built                                                                                                                                       |
+| 5.1-5.3, 5.6-5.7 release                                                                        | Waiting on you                                                                                                                              |
 
 ---
 
