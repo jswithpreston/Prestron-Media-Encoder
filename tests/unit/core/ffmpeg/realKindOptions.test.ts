@@ -17,9 +17,10 @@ import { buildPlan } from "../../../../src/core/policy/planBuilder.js";
 import { probeFile } from "../../../../src/core/probe/index.js";
 import { verifyOutput, buildVerifyOptions } from "../../../../src/core/verify/index.js";
 import { AUDIO_RECIPES, MUSIC_FOLDER_TEMPLATE } from "../../../../src/core/media/presets.js";
-import type {
-  FfmpegCapabilities,
-  ProcessRunner,
+import {
+  detectCapabilities,
+  type FfmpegCapabilities,
+  type ProcessRunner,
 } from "../../../../src/core/ffmpeg/capabilities.js";
 
 const runner: ProcessRunner = {
@@ -31,7 +32,9 @@ const runner: ProcessRunner = {
     return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? 1 };
   },
 };
-const caps: FfmpegCapabilities = {
+// Placeholder until beforeAll detects the real binary: hard-coded 7.0 caps emit
+// `-fps_mode`, which ffmpeg 4.4 (Ubuntu 22.04) rejects.
+let caps: FfmpegCapabilities = {
   version: { major: 7, minor: 0, patch: 0, raw: "7.0" },
   hasLibx265: true,
   fpsModeFlag: "-fps_mode",
@@ -62,6 +65,7 @@ function lower(tags: Record<string, string>): Record<string, string> {
 beforeAll(async () => {
   available = ffmpegUsable({ encoders: ["flac"] });
   if (!available) return;
+  caps = await detectCapabilities(runner, "ffmpeg");
   encoders = (await execa("ffmpeg", ["-hide_banner", "-encoders"])).stdout;
   dir = await mkdtemp(join(tmpdir(), "prestron-kindopt-real-"));
   const cover = join(dir, "cover.jpg");
