@@ -29,8 +29,8 @@ This plan replaces nothing: `AUDIT.md` holds the findings and designs, `docs/roa
 | 3.4 picker auto-open                                                                            | Needs your decision                                                                                                                         |
 | 4.1-4.5 hardening                                                                               | Built                                                                                                                                       |
 | 4.6 coverage                                                                                    | Done: src/cli 90%, src/ui 85% lines; thresholds raised                                                                                      |
-| 5.4 docs, 5.5 completion                                                                        | Built                                                                                                                                       |
-| 5.1-5.3, 5.6-5.7 release                                                                        | Waiting on you                                                                                                                              |
+| 5.4 docs, 5.5 completion                                                                        | Built; every command and flag documented; completion suggests `--option` ids per kind                                                       |
+| 5.1-5.3, 5.6-5.7 release                                                                        | Waiting on you (`--ignore-scripts` already added to the publish step)                                                                       |
 
 ---
 
