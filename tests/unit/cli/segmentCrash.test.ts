@@ -35,6 +35,7 @@ import type { JournalStore, Batch } from "../../../src/core/jobs/journalStore.js
 import { recoverFolder } from "../../../src/core/jobs/recovery.js";
 import { runBatch, type RunFile } from "../../../src/cli/batchRunner.js";
 import { buildStatus, formatStatus } from "../../../src/cli/status.js";
+import { inspectResume } from "../../../src/cli/resume.js";
 import { _resetForTesting } from "../../../src/platform/signals.js";
 import type { FfmpegCapabilities } from "../../../src/core/ffmpeg/capabilities.js";
 import type { EncodePlan } from "../../../src/core/policy/planBuilder.js";
@@ -401,6 +402,12 @@ describe("resume edge cases", () => {
     const job = store.findJobBySourcePath(join(root, "Movie.mkv"));
     return { store, jobId: job?.id ?? "" };
   }
+
+  it("resume --dry-run reports the checkpoint", async () => {
+    const { store } = await interruptAfter("segment:2:start");
+    const info = await inspectResume(store, root);
+    expect(info.wouldRequeue[0]?.reason).toMatch(/resumes mid-file: 2\/3 segments verified/);
+  });
 
   it("re-encodes a verified segment whose file disappeared", async () => {
     const { store, jobId } = await interruptAfter("segment:2:start");

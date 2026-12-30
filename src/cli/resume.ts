@@ -49,10 +49,16 @@ export async function inspectResume(
   const wouldRequeue: RequeueEntry[] = [];
   let upToDate = 0;
   for (const j of jobs) {
+    const segs = store.getJobSegments(j.id);
+    const verified = segs.filter((g) => g.state === "verified").length;
+    const checkpoint =
+      verified > 0 && j.state !== "failed" && j.state !== "done"
+        ? ` (resumes mid-file: ${String(verified)}/${String(segs.length)} segments verified)`
+        : "";
     const entry = (reason: string): RequeueEntry => ({
       sourcePath: j.sourcePath,
       state: j.state,
-      reason,
+      reason: reason + checkpoint,
       attempts: j.attempts,
     });
     switch (j.state) {
