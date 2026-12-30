@@ -1,6 +1,6 @@
 {
   "name": "prestron-media-encoder",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Interactive TUI batch video encoder built on Node 22 and FFmpeg. Suggests settings for anime, series, movies, music and music videos, resumes long encodes mid-file, and verifies every output.",
   "type": "module",
   "engines": {

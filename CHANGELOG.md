@@ -8,6 +8,24 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## Unreleased
 
+## 1.0.0-rc.2
+
+### Added
+
+- "Encode anyway (force)" setting in `/settings` and a `/force` command in the TUI: re-encode
+  files judged marginal or risky, and HEVC/AV1/VP9 video that is otherwise copied. The startup
+  card now says so when nothing would be encoded.
+
+### Fixed
+
+- The `node:sqlite` ExperimentalWarning no longer prints over the TUI on Node 22.
+- `encode --force` help text describes what it does (re-encode HEVC/AV1/VP9 instead of copying).
+
+### Changed
+
+- Dependencies: Ink 8 with React 19, commander 15, execa 10, string-width 9, env-paths 4.
+- Development tools: Vitest 5, ESLint 10, TypeScript 6.0, tsup 9, Changesets 3, commitlint 21.
+
 ## 1.0.0-rc.1
 
 ### Fixed
