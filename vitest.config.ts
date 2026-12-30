@@ -76,11 +76,12 @@ export default defineConfig({
       include: ["src/core/**", "src/cli/**", "src/ui/**", "src/platform/**", "src/bin/**"],
       exclude: ["src/core/index.ts", "src/**/*.d.ts"],
       thresholds: {
-        // Measured floor across core + cli + ui + platform + bin (88.9% lines,
-        // 92.7% functions, 84.5% branches at the time of writing).
+        // Vitest 5's v8 coverage maps results back to source more strictly (JSX,
+        // arrow callbacks and ?? branches count now), so the same tests measure lower.
+        // Re-baselined on Vitest 5: 89.0% lines, 87.9% functions, 79.6% branches.
         lines: 85,
-        functions: 88,
-        branches: 80,
+        functions: 86,
+        branches: 78,
         statements: 85,
         // Original targets stay enforced for the core library.
         "src/core/**": {
@@ -95,15 +96,16 @@ export default defineConfig({
         "src/cli/**": {
           lines: 87,
           functions: 90,
-          branches: 81,
+          branches: 79,
           statements: 87,
         },
-        // Reached 84.2% lines / 85.6% functions / 80.0% branches (MASTER_PLAN 4.6).
+        // Vitest 5 measure: 79.2% lines / 77.0% functions / 68.8% branches (was
+        // 84.2 / 85.6 / 80.0 under Vitest 2's looser remapping, same tests).
         "src/ui/**": {
-          lines: 81,
-          functions: 82,
-          branches: 76,
-          statements: 81,
+          lines: 77,
+          functions: 75,
+          branches: 66,
+          statements: 75,
         },
       },
       reporter: ["text", "lcov", "html"],
