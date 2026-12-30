@@ -14,6 +14,7 @@ import {
   makeResumeCommand,
   makeReportCommand,
   makeProfilesCommand,
+  makeKindsCommand,
   makeStatusCommand,
   makeVerifyCommand,
   makeCleanCommand,
@@ -68,6 +69,7 @@ ${EXIT_CODES_HELP}`,
     .addCommand(makeCleanCommand())
     .addCommand(makeReportCommand())
     .addCommand(makeProfilesCommand())
+    .addCommand(makeKindsCommand())
     .addCommand(makeDoctorCommand())
     .addCommand(makeConfigCommand())
     .addCommand(makeCompletionCommand(() => program));

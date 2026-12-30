@@ -20,7 +20,7 @@ import { z } from "zod";
 import { MEDIA_KINDS } from "../core/media/kind.js";
 import { PROFILES, PRESETS } from "../core/policy/profiles.js";
 import { AUDIO_CHOICES } from "./config.js";
-import type { NormalizedOptions } from "./batchOptions.js";
+import { parseOptionIds, type NormalizedOptions } from "./batchOptions.js";
 
 const MAX_ENTRIES = 500;
 
@@ -32,6 +32,8 @@ const EntrySchema = z.object({
   audio: z.enum(AUDIO_CHOICES).nullable().optional(),
   namingTemplate: z.string().nullable().optional(),
   branding: z.boolean().optional(),
+  /** Kind option ids (see `prestron kinds`). */
+  options: z.array(z.string().max(40)).max(64).optional(),
   updatedAt: z.string().optional(),
 });
 
@@ -46,7 +48,7 @@ export type FolderMemoryEntry = z.infer<typeof EntrySchema>;
 export type RememberedOptions = Partial<
   Pick<
     NormalizedOptions,
-    "kind" | "profile" | "crf" | "preset" | "audio" | "namingTemplate" | "branding"
+    "kind" | "profile" | "crf" | "preset" | "audio" | "namingTemplate" | "branding" | "options"
   >
 >;
 
@@ -110,6 +112,7 @@ export function loadFolderMemory(
   if (e.audio !== undefined) out.audio = e.audio;
   if (e.namingTemplate !== undefined) out.namingTemplate = e.namingTemplate;
   if (e.branding !== undefined) out.branding = e.branding;
+  if (e.options !== undefined) out.options = parseOptionIds(e.options);
   return out;
 }
 

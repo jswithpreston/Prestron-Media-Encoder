@@ -126,6 +126,7 @@ export function App({
   const [currentProfile, setCurrentProfile] = useState<ProfileName>(initial.profile);
   const [currentKind, setCurrentKind] = useState<MediaKind | null>(initial.kind);
   const [currentAudio, setCurrentAudio] = useState(initial.audio);
+  const [currentKindOptions, setCurrentKindOptions] = useState<string[]>(initial.kindOptions);
   const [settings, setSettings] = useState<Settings>({
     ...DEFAULT_SETTINGS,
     mouseEnabled,
@@ -162,6 +163,7 @@ export function App({
   const batchOptions = {
     kind: currentKind,
     audio: currentAudio,
+    kindOptions: currentKindOptions,
     profile: currentProfile,
     crfOverride: settings.crfOverride ?? undefined,
     presetOverride: settings.presetOverride === "auto" ? undefined : settings.presetOverride,
@@ -398,6 +400,7 @@ export function App({
           setCurrentKind(k);
           setCurrentProfile(profile);
           setCurrentAudio(restored.audio);
+          setCurrentKindOptions(restored.kindOptions);
           setSettings((s) => ({
             ...s,
             crfOverride: restored.crf,
@@ -420,6 +423,7 @@ export function App({
               ? {
                   kind: restored.kind,
                   audio: restored.audio,
+                  kindOptions: restored.kindOptions,
                   crfOverride: restored.crf ?? undefined,
                   presetOverride: restored.preset === "auto" ? undefined : restored.preset,
                   brandingEnabled: restored.branding,
@@ -458,6 +462,7 @@ export function App({
         : "auto";
       setCurrentKind(choice.kind);
       setCurrentProfile(choice.profile);
+      setCurrentKindOptions(choice.options);
       const wantAudio = getKindPreset(choice.kind).mediaClass === "audio";
       const haveAudio = batchState.files.some((f) => f.mediaInfo?.mediaClass === "audio");
       const haveVideo = batchState.files.some(
@@ -469,6 +474,7 @@ export function App({
       remember(rootDir, memoryForKindChoice(choice));
       const planOverrides = {
         kind: choice.kind,
+        kindOptions: choice.options,
         crfOverride: choice.crf ?? undefined,
         presetOverride: presetOverride === "auto" ? undefined : presetOverride,
       };
@@ -491,6 +497,7 @@ export function App({
           <Text color="green">
             Kind: {getKindPreset(choice.kind).label}
             {choice.crf !== null ? ` (CRF ${String(choice.crf)})` : ""}
+            {choice.options.length > 0 ? ` — options: ${choice.options.join(", ")}` : ""}
           </Text>
         </Box>
       ));
@@ -1527,6 +1534,7 @@ export function App({
           onConfirm={handleKindConfirm}
           onCancel={() => setActivePanel(null)}
           mouseEnabled={mouseActive}
+          initialToggled={currentKind ? { [currentKind]: currentKindOptions } : undefined}
         />
       )}
 

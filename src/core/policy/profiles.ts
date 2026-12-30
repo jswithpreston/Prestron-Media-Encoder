@@ -35,8 +35,11 @@ export const ProfileSchema = z.object({
   crf: z.number().int().min(0).max(51),
   preset: z.enum(PRESETS),
   x265Params: z.string().optional(),
-  /** 10-bit output; chroma family follows the source (4:2:0 default, 4:2:2/4:4:4 kept). */
-  pixFmt: z.enum(["yuv420p10le", "yuv422p10le", "yuv444p10le"]),
+  /**
+   * 10-bit output by default; chroma family follows the source (4:2:0 default, 4:2:2/4:4:4
+   * kept). The 8-bit variants are only chosen by the "8bit" kind option.
+   */
+  pixFmt: z.enum(["yuv420p10le", "yuv422p10le", "yuv444p10le", "yuv420p", "yuv422p", "yuv444p"]),
 });
 
 export type Profile = z.infer<typeof ProfileSchema>;

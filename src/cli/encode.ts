@@ -228,7 +228,7 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     // Remember what the user chose for this folder (never config-derived fills).
     if (ctx.remember !== false) {
       saveFolderMemory(dir, {
-        ...(options.kind !== null ? { kind: options.kind } : {}),
+        ...(options.kind !== null ? { kind: options.kind, options: options.options } : {}),
         ...rememberableFromFlags(ctx.raw),
       });
     }
@@ -506,6 +506,10 @@ async function runDryRun(
 // Command
 // ---------------------------------------------------------------------------
 
+function collectOption(value: string, previous: string[] | undefined): string[] {
+  return [...(previous ?? []), value];
+}
+
 /** Add the planning flags shared by encode and resume. */
 export function addPlanningOptions(cmd: Command): Command {
   return cmd
@@ -518,6 +522,11 @@ export function addPlanningOptions(cmd: Command): Command {
     .option("--overwrite", "Overwrite existing output files")
     .option("--naming-template <tpl>", "Output file naming template")
     .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag")
+    .option(
+      "--option <id>",
+      'Kind option to apply, repeatable (e.g. --option crf-18 --option subs-eng); list them with "prestron kinds"',
+      collectOption,
+    )
     .option(
       "--resumable",
       "Encode video in checkpointed segments so an interrupted file resumes mid-file (default: on for video over 20 min)",

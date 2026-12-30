@@ -24,6 +24,20 @@ export function audioCodecArgs(a: NonNullable<EncodePlan["audio"]>): string[] {
   return out;
 }
 
+/**
+ * `-disposition:a:N default|0` for a plan that picked a new default audio track.
+ * Only the new default and tracks that lose their default flag get a disposition, so other
+ * flags (forced, comment, ...) on untouched tracks survive. Works on ffmpeg >= 4.4.
+ */
+export function audioDispositionArgs(plan: Pick<EncodePlan, "audioStreams">): string[] {
+  const out: string[] = [];
+  (plan.audioStreams ?? []).forEach((a, i) => {
+    if (a.disposition === "default") out.push(`-disposition:a:${String(i)}`, "default");
+    else if (a.disposition === "clear") out.push(`-disposition:a:${String(i)}`, "0");
+  });
+  return out;
+}
+
 /** Branding tags (`-metadata comment=... encoding_tool=...`) the source does not already carry. */
 export function brandingArgs(
   plan: Pick<EncodePlan, "brandingEnabled" | "brandingSkipTags">,
@@ -55,7 +69,7 @@ export function videoEncodeArgs(
 /**
  * Audio-only output (music): first audio stream, optional cover art as an attached picture,
  * tags mapped from the source, no video/subtitle/attachment streams.
- *   ... -i <src> -map 0:a:0 [-map 0:<cover>] -map_metadata 0
+ *   ... -i <src> -map 0:a:0 [-map 0:<cover>] -map_metadata 0 (or 0:s:a:0 for Ogg sources)
  *   -c:a <codec> [-b:a Nk] [-c:v:0 copy -disposition:v:0 attached_pic | -vn] -f <muxer> <partFile>
  */
 function buildAudioArgs(plan: EncodePlan): string[] {
@@ -70,7 +84,8 @@ function buildAudioArgs(plan: EncodePlan): string[] {
   ];
   const cover = plan.copyVideoStreams?.[0];
   if (cover) args.push("-map", `0:${String(cover.index)}`);
-  args.push("-map_metadata", "0", "-map_chapters", "-1");
+  // Ogg sources keep their tags on the audio stream: copy those into the output's tags.
+  args.push("-map_metadata", plan.tagsFromAudioStream ? "0:s:a:0" : "0", "-map_chapters", "-1");
   args.push(...audioCodecArgs(plan.audio ?? { codec: "libopus", outputCodec: "opus" }));
   if (cover) {
     args.push("-c:v:0", "copy", "-disposition:v:0", "attached_pic");
@@ -90,12 +105,13 @@ function buildAudioArgs(plan: EncodePlan): string[] {
  *   -protocol_whitelist file -i <absolute sourceFile>
  *   -map 0:V:0                    (primary real video; attached pictures excluded)
  *   [-map 0:<n> ...]              (cover art / extra video streams, copied)
- *   -map 0:a?                     (all audio, optional)
+ *   -map 0:a? | -map 0:<n> ...    (all audio, or the plan's audioStreams in order)
  *   -map 0:<n> ... | -map 0:s?    (subtitles, per-stream when the plan has subtitleActions)
  *   -map 0:t?                     (attachments, optional)
  *   -map_chapters 0  -map_metadata 0
  *   -c:a copy  -c:s[:N] ...  -c:t copy
  *   -c:v:0 <encoder|copy> [encode args]  -c:v:K copy [-disposition:v:K attached_pic]
+ *   [-disposition:a:N default|0   (when the plan picked a new default audio track)]
  *   [-metadata comment=... -metadata encoding_tool=...  (only tags the source lacks)]
  *   -f matroska
  *   <partFile>
@@ -125,7 +141,12 @@ export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[]
     args.push("-map", `0:${String(v.index)}`);
   }
 
-  args.push("-map", "0:a?");
+  const audioSel = plan.audioStreams;
+  if (audioSel) {
+    for (const a of audioSel) args.push("-map", `0:${String(a.sourceIndex)}`);
+  } else {
+    args.push("-map", "0:a?");
+  }
 
   const subActions = plan.subtitleActions;
   const keptSubs = subActions?.filter((a) => a.action !== "drop");
@@ -163,6 +184,7 @@ export function buildArgs(plan: EncodePlan, _caps: FfmpegCapabilities): string[]
     if (v.attachedPic) args.push(`-disposition:v:${outIdx}`, "attached_pic");
   });
 
+  args.push(...audioDispositionArgs(plan));
   args.push(...brandingArgs(plan));
 
   args.push("-f", "matroska", plan.partFile);

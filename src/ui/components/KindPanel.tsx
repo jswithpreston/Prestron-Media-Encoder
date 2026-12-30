@@ -2,10 +2,11 @@
  * KindPanel — first-step media-kind picker.
  *
  * Lists the media kinds with the auto-suggested one pre-highlighted (plus the
- * reason it was suggested). The highlighted kind's preset suggestions can be
- * toggled with the number keys; Enter applies the preset to the settings.
+ * reason it was suggested). The highlighted kind's options can be toggled with
+ * the number keys (options in one group replace each other); Enter applies the
+ * kind and its options to the settings. Every option changes the plan.
  *
- * Keys: up/down (or k/j) move, 1-9 toggle a suggestion, Enter confirm, Esc cancel.
+ * Keys: up/down (or k/j) move, 1-9 toggle an option, Enter confirm, Esc cancel.
  */
 
 import React, { useState, useCallback } from "react";
@@ -14,7 +15,7 @@ import { useMouse, type MouseEvent } from "../hooks/useMouse.js";
 import {
   getKindPreset,
   kindSettings,
-  suggestionCrf,
+  resolveOptionIds,
   type KindCandidate,
   type KindSettings,
   type MediaKind,
@@ -22,24 +23,24 @@ import {
 
 export interface KindChoice extends KindSettings {
   kind: MediaKind;
-  /** Suggestion tips the user toggled on. */
-  suggestions: string[];
+  /** Option ids toggled on (preset order). */
+  options: string[];
 }
 
-/** Pure: preset settings for `kind` with toggled suggestions applied (last CRF tip wins). */
-export function resolveKindChoice(kind: MediaKind, toggled: readonly number[]): KindChoice {
-  const preset = getKindPreset(kind);
+/**
+ * Pure: settings for `kind` with the toggled options applied (CRF / preset shown in the
+ * settings screen; the other effects are applied at plan time from `options`).
+ */
+export function resolveKindChoice(kind: MediaKind, toggled: readonly string[]): KindChoice {
   const base = kindSettings(kind);
-  const tips = [...toggled]
-    .sort((a, b) => a - b)
-    .map((i) => preset.suggestions[i])
-    .filter((t): t is string => t !== undefined);
-  let crf = base.crf;
-  for (const t of tips) {
-    const c = suggestionCrf(t);
-    if (c !== null) crf = c;
-  }
-  return { ...base, crf, kind, suggestions: tips };
+  const { effect, ids } = resolveOptionIds(kind, toggled);
+  return {
+    ...base,
+    crf: effect.crf ?? base.crf,
+    preset: effect.preset ?? base.preset,
+    kind,
+    options: ids,
+  };
 }
 
 export interface KindPanelProps {
@@ -48,12 +49,14 @@ export interface KindPanelProps {
   onConfirm: (choice: KindChoice) => void;
   onCancel: () => void;
   mouseEnabled?: boolean;
+  /** Options already chosen per kind (e.g. remembered for this folder), shown as ticked. */
+  initialToggled?: Partial<Record<MediaKind, readonly string[]>> | undefined;
 }
 
 export interface KindPanelState {
   cursor: number;
-  /** Toggled suggestion indices per kind. */
-  toggled: Record<string, number[]>;
+  /** Toggled option ids per kind. */
+  toggled: Partial<Record<MediaKind, string[]>>;
 }
 
 export interface KindKey {
@@ -61,6 +64,18 @@ export interface KindKey {
   downArrow?: boolean;
   return?: boolean;
   escape?: boolean;
+}
+
+/** Pure: toggle option `id` of `kind`; turning one on turns off the others in its group. */
+export function toggleKindOption(kind: MediaKind, have: readonly string[], id: string): string[] {
+  const opts = getKindPreset(kind).options;
+  const opt = opts.find((o) => o.id === id);
+  if (!opt) return [...have];
+  if (have.includes(id)) return have.filter((x) => x !== id);
+  const sameGroup = new Set(
+    opt.group === undefined ? [] : opts.filter((o) => o.group === opt.group).map((o) => o.id),
+  );
+  return [...have.filter((x) => !sameGroup.has(x)), id];
 }
 
 /** Pure key handler (the Ink stdin mock cannot drive useInput in tests). */
@@ -81,10 +96,9 @@ export function reduceKindKey(
     return { state: { ...state, cursor }, action: null };
   }
   if (/^[1-9]$/.test(input) && current) {
-    const idx = Number(input) - 1;
-    if (idx < getKindPreset(current.kind).suggestions.length) {
-      const have = state.toggled[current.kind] ?? [];
-      const next = have.includes(idx) ? have.filter((i) => i !== idx) : [...have, idx];
+    const opt = getKindPreset(current.kind).options[Number(input) - 1];
+    if (opt) {
+      const next = toggleKindOption(current.kind, state.toggled[current.kind] ?? [], opt.id);
       return {
         state: { ...state, toggled: { ...state.toggled, [current.kind]: next } },
         action: null,
@@ -94,13 +108,25 @@ export function reduceKindKey(
   return { state, action: null };
 }
 
+/** Pure: initial panel state from remembered options. */
+export function initialKindPanelState(
+  initialToggled: KindPanelProps["initialToggled"],
+): KindPanelState {
+  const toggled: KindPanelState["toggled"] = {};
+  for (const [k, ids] of Object.entries(initialToggled ?? {})) {
+    if (ids.length > 0) toggled[k as MediaKind] = [...ids];
+  }
+  return { cursor: 0, toggled };
+}
+
 export function KindPanel({
   candidates,
   onConfirm,
   onCancel,
   mouseEnabled = false,
+  initialToggled,
 }: KindPanelProps): React.ReactElement {
-  const [st, setSt] = useState<KindPanelState>({ cursor: 0, toggled: {} });
+  const [st, setSt] = useState<KindPanelState>(() => initialKindPanelState(initialToggled));
   const items = candidates;
   const current = items[st.cursor];
   const preset = current ? getKindPreset(current.kind) : undefined;
@@ -181,12 +207,21 @@ export function KindPanel({
         );
       })}
 
-      {preset && preset.suggestions.length > 0 && (
+      {preset && (preset.options.length > 0 || preset.notes.length > 0) && (
         <Box flexDirection="column" marginTop={1}>
           <Text bold>Options for {preset.label}:</Text>
-          {preset.suggestions.map((s, i) => (
-            <Text key={s}>
-              {`  [${currentToggles.includes(i) ? "x" : " "}] ${String(i + 1)}. ${s}`}
+          {preset.notes.map((n) => (
+            <Text key={n} dimColor>
+              {`  · ${n}`}
+            </Text>
+          ))}
+          {preset.options.slice(0, 9).map((o, i) => (
+            <Text
+              key={o.id}
+              {...(currentToggles.includes(o.id) ? { color: "green" as const } : {})}
+            >
+              {`  [${currentToggles.includes(o.id) ? "x" : " "}] ${String(i + 1)}. ${o.label}`}
+              <Text dimColor>{`  (--option ${o.id})`}</Text>
             </Text>
           ))}
         </Box>

@@ -3,8 +3,10 @@ import React from "react";
 import { render } from "ink-testing-library";
 import {
   KindPanel,
+  initialKindPanelState,
   reduceKindKey,
   resolveKindChoice,
+  toggleKindOption,
 } from "../../../src/ui/components/KindPanel.js";
 import { MEDIA_KINDS } from "../../../src/core/media/kind.js";
 import { getKindPreset, type KindCandidate } from "../../../src/cli/kinds.js";
@@ -24,16 +26,33 @@ describe("resolveKindChoice", () => {
     const p = getKindPreset("anime");
     expect(c.kind).toBe("anime");
     expect(c.crf).toBe(p.crf ?? null);
-    expect(c.suggestions).toEqual([]);
+    expect(c.options).toEqual([]);
   });
 
-  it("applies the CRF from a toggled suggestion", () => {
-    const p = getKindPreset("anime");
-    const idx = p.suggestions.findIndex((s) => /CRF\s*(to\s*)?\d/i.test(s));
-    expect(idx).toBeGreaterThanOrEqual(0);
-    const c = resolveKindChoice("anime", [idx]);
-    expect(c.suggestions).toHaveLength(1);
-    expect(c.crf).not.toBe(p.crf);
+  it("applies the CRF and preset of toggled options", () => {
+    const c = resolveKindChoice("anime", ["crf-17", "preset-medium"]);
+    expect(c.crf).toBe(17);
+    expect(c.preset).toBe("medium");
+    expect(c.options).toEqual(["crf-17", "preset-medium"]);
+    const s = resolveKindChoice("series", ["crf-20-slow"]);
+    expect(s).toMatchObject({ crf: 20, preset: "slow" });
+  });
+
+  it("drops ids the kind does not offer", () => {
+    expect(resolveKindChoice("music", ["crf-17", "audio-flac"]).options).toEqual(["audio-flac"]);
+  });
+});
+
+describe("toggleKindOption", () => {
+  it("toggles on and off", () => {
+    expect(toggleKindOption("anime", [], "8bit")).toEqual(["8bit"]);
+    expect(toggleKindOption("anime", ["8bit"], "8bit")).toEqual([]);
+  });
+  it("turning one option of a group on turns the others off", () => {
+    expect(toggleKindOption("anime", ["crf-17", "8bit"], "crf-22")).toEqual(["8bit", "crf-22"]);
+  });
+  it("ignores unknown ids", () => {
+    expect(toggleKindOption("anime", ["8bit"], "nope")).toEqual(["8bit"]);
   });
 });
 
@@ -44,16 +63,38 @@ describe("reduceKindKey", () => {
     expect(down.state.cursor).toBe(1);
     expect(reduceKindKey(start, "", { upArrow: true }, candidates).state.cursor).toBe(0);
   });
-  it("toggles suggestions of the highlighted kind on and off", () => {
+  it("toggles options of the highlighted kind on and off by number", () => {
+    const first = getKindPreset("movie").options[0]?.id;
     const on = reduceKindKey(start, "1", {}, candidates);
-    expect(on.state.toggled["movie"]).toEqual([0]);
-    expect(reduceKindKey(on.state, "1", {}, candidates).state.toggled["movie"]).toEqual([]);
+    expect(on.state.toggled.movie).toEqual([first]);
+    expect(reduceKindKey(on.state, "1", {}, candidates).state.toggled.movie).toEqual([]);
     // out-of-range number is ignored
     expect(reduceKindKey(start, "9", {}, candidates).state).toEqual(start);
+  });
+  it("number keys in the same group replace each other", () => {
+    // movie options 1 and 2 are both CRF choices
+    const a = reduceKindKey(start, "1", {}, candidates).state;
+    const b = reduceKindKey(a, "2", {}, candidates).state;
+    expect(b.toggled.movie).toEqual(["crf-22"]);
+  });
+  it("does not mutate the input state", () => {
+    const s0 = { cursor: 0, toggled: { movie: ["8bit"] } };
+    reduceKindKey(s0, "1", {}, candidates);
+    expect(s0.toggled.movie).toEqual(["8bit"]);
   });
   it("reports confirm and cancel", () => {
     expect(reduceKindKey(start, "", { return: true }, candidates).action).toBe("confirm");
     expect(reduceKindKey(start, "", { escape: true }, candidates).action).toBe("cancel");
+  });
+});
+
+describe("initialKindPanelState", () => {
+  it("pre-ticks remembered options", () => {
+    expect(initialKindPanelState({ anime: ["crf-17"], movie: [] })).toEqual({
+      cursor: 0,
+      toggled: { anime: ["crf-17"] },
+    });
+    expect(initialKindPanelState(undefined)).toEqual({ cursor: 0, toggled: {} });
   });
 });
 
@@ -69,5 +110,6 @@ describe("KindPanel", () => {
     expect(frame).toContain("(suggested)");
     expect(frame).toContain("Options for Movies");
     expect(frame).toContain("[ ] 1.");
+    expect(frame).toContain("--option crf-18");
   });
 });

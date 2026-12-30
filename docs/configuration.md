@@ -40,14 +40,14 @@ silently does nothing. `prestron config list --keys` prints every key.
 
 `<kind>` is one of `anime`, `series`, `movie`, `music`, `musicVideo`.
 
-| Key               | Type    | Values                                                                 |
-| ----------------- | ------- | ---------------------------------------------------------------------- |
-| `profile`         | string  | `auto`, `movie`, `series`, `anime`, `conservative`                     |
-| `crf`             | integer | 0 to 51 (lower is higher quality and larger)                           |
-| `preset`          | string  | x265 preset: `ultrafast` ... `medium` ... `veryslow`                   |
-| `audio`           | string  | `opus`, `flac`, `aac`, `mp3`, `copy`                                   |
-| `audio_bitrate`   | integer | 32 to 512 kbps, for `opus`, `aac` and `mp3`                            |
-| `naming_template` | string  | Output name template, e.g. `{title} - S{season:02}E{episode:02}.{ext}` |
+| Key               | Type    | Values                                                                                                                                                                            |
+| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `profile`         | string  | `auto`, `movie`, `series`, `anime`, `conservative`                                                                                                                                |
+| `crf`             | integer | 0 to 51 (lower is higher quality and larger)                                                                                                                                      |
+| `preset`          | string  | x265 preset: `ultrafast` ... `medium` ... `veryslow`                                                                                                                              |
+| `audio`           | string  | `opus`, `flac`, `aac`, `mp3`, `copy`                                                                                                                                              |
+| `audio_bitrate`   | integer | 32 to 512 kbps, for `opus`, `aac` and `mp3`                                                                                                                                       |
+| `naming_template` | string  | Output name template, e.g. `{title} - S{season:02}E{episode:02}.{ext}`; `/` creates folders inside `Prestron-Encoded/` (e.g. `{album_artist}/{album}/{track:02} - {title}.{ext}`) |
 
 Only `[defaults]` also accepts:
 
@@ -115,14 +115,15 @@ When you pick a kind or options for a folder, Prestron remembers them and starts
 next time you open that folder:
 
 - CLI: a real `encode --yes` (or `resume`) remembers the kind it used and the planning flags
-  you typed (`--kind`, `--profile`, `--crf`, `--preset`, `--audio`, `--naming-template`,
-  `--no-branding`). `--dry-run` reads memory but never writes it.
-- TUI: `/kind`, `/profile` and `/settings` are remembered as you change them. On startup, and
+  you typed (`--kind`, `--option`, `--profile`, `--crf`, `--preset`, `--audio`,
+  `--naming-template`, `--no-branding`). Kind options belong to their kind: switching kind
+  without new `--option` flags starts with none. `--dry-run` reads memory but never writes it.
+- TUI: `/kind` (including the options ticked in the picker), `/profile` and `/settings` are
+  remembered as you change them. On startup, and
   when you `/scan` another folder, the log shows `Using remembered kind <kind> for this folder`.
 - `--force` and `--overwrite` are never remembered.
 - Values that came from the config file are not copied into memory, so later config edits still
-  apply. A CRF from a picker suggestion is remembered only when it differs from the kind's
-  default.
+  apply. A CRF that comes from a picker option is remembered as that option, not as a CRF.
 
 Folders are keyed by their real path (symlinks resolve to the same entry). The file is plain
 JSON; delete it to forget every folder. A damaged file is ignored and rewritten on the next

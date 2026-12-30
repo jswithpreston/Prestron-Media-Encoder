@@ -202,8 +202,11 @@ export function cleanFilenameTitle(stem: string): string {
  *   {height}      — video height in pixels
  *   {width}       — video width in pixels
  *   {video_codec} — source video codec name
- *   {artist} {album} {track} {disc} — audio tags (empty when absent)
+ *   {artist} {album_artist} {album} {track} {disc} {date} {genre}
+ *                 — audio tags (empty when absent; track/disc "3/12" -> "3")
  *   {ext}         — output extension ("mkv" unless ctx.ext is set)
+ *
+ * A "/" in the template creates folders: `{album_artist}/{album}/{track:02} - {title}.{ext}`.
  */
 function applyTemplate(template: string, tokens: Record<string, string>): string {
   return template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
@@ -231,7 +234,9 @@ function applyTemplate(template: string, tokens: Record<string, string>): string
 // ---------------------------------------------------------------------------
 
 /**
- * Build an output filename (without directory) from naming context.
+ * Build an output name from naming context, relative to the output directory. Usually a
+ * bare file name; templates containing "/" yield "Folder/Sub/File.ext" (segments joined
+ * with "/", each sanitized; never absolute and never containing "." or "..").
  *
  * - Uses the series template when episode metadata is present (season + episode > 0).
  * - Falls back to the movie template otherwise.
@@ -277,6 +282,7 @@ export function buildOutputName(ctx: NamingContext): string {
 
   const title = sanitizeStem(rawTitle) || fallbackStem;
 
+  const artist = tagValue(mediaInfo, "artist") || tagValue(mediaInfo, "album_artist");
   const tokens: Record<string, string> = {
     title,
     year: extractYear(mediaInfo),
@@ -285,16 +291,29 @@ export function buildOutputName(ctx: NamingContext): string {
     height: String(video.height),
     width: String(video.width),
     video_codec: ctx.outputVideoCodec ?? video.codec,
-    artist: tagValue(mediaInfo, "artist") || tagValue(mediaInfo, "album_artist"),
+    artist,
+    album_artist: tagValue(mediaInfo, "album_artist") || artist,
     album: tagValue(mediaInfo, "album"),
-    track: tagValue(mediaInfo, "track").split("/")[0] ?? "",
-    disc: tagValue(mediaInfo, "disc").split("/")[0] ?? "",
+    track: firstNumberPart(tagValue(mediaInfo, "track") || tagValue(mediaInfo, "tracknumber")),
+    disc: firstNumberPart(tagValue(mediaInfo, "disc") || tagValue(mediaInfo, "discnumber")),
+    date: tagValue(mediaInfo, "date"),
+    genre: tagValue(mediaInfo, "genre"),
     ext,
   };
 
   const template =
     ctx.template ?? (isAudio ? AUDIO_TEMPLATE : hasEpisode ? SERIES_TEMPLATE : MOVIE_TEMPLATE);
-  let rawName = applyTemplate(template, tokens);
+  // "/" in a template creates folders (inside Prestron-Encoded). Every segment is rendered
+  // and sanitized on its own, so tag values can never add separators or "..".
+  const parts = template.split("/");
+  const fileTemplate = parts.pop() ?? "";
+  const dirs = parts
+    .map((seg) => applyTemplate(seg, tokens))
+    .map((seg) => cleanSegment(seg))
+    .map((seg) => truncateUtf8(seg, MAX_FILENAME_BYTES).replace(/[-.\s]+$/g, ""))
+    .map((seg) => (seg === "" || seg === "." || seg === ".." ? UNKNOWN_DIR : seg));
+
+  let rawName = applyTemplate(fileTemplate, tokens);
   rawName = rawName.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, "");
   // Always produce a file with the output extension: strip any the template added, re-append.
   rawName = rawName.replace(new RegExp(`\\.${ext.replace(/[^A-Za-z0-9]/g, "")}$`, "i"), "");
@@ -303,5 +322,18 @@ export function buildOutputName(ctx: NamingContext): string {
   if (!stem || stem === "." || stem === "..") {
     stem = truncateUtf8(fallbackStem, MAX_FILENAME_BYTES - ext.length - 1) || "Untitled";
   }
-  return `${stem}.${ext}`;
+  return [...dirs, `${stem}.${ext}`].join("/");
+}
+
+/** Folder name used when a folder segment renders empty (e.g. no album tag). */
+export const UNKNOWN_DIR = "Unknown";
+
+/** "3/12" -> "3"; trims whitespace. */
+function firstNumberPart(v: string): string {
+  return (v.split("/")[0] ?? "").trim();
+}
+
+/** Sanitize one folder segment of a template (empty brackets removed, unsafe chars replaced). */
+function cleanSegment(seg: string): string {
+  return sanitizeStem(seg.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, ""));
 }

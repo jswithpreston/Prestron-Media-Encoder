@@ -17,7 +17,15 @@ describe("TUI session defaults", () => {
       crf: null,
       preset: "auto",
       branding: true,
+      kindOptions: [],
     });
+  });
+
+  it("restores remembered kind options only with a remembered kind", () => {
+    expect(sessionDefaults({ kind: "anime", options: ["crf-17"] }, {}).kindOptions).toEqual([
+      "crf-17",
+    ]);
+    expect(sessionDefaults({ options: ["crf-17"] }, {}).kindOptions).toEqual([]);
   });
 
   it("folder memory beats config defaults", () => {
@@ -58,8 +66,13 @@ describe("TUI session defaults", () => {
       profile: "auto",
       crf: null,
       preset: null,
+      options: [],
     });
     expect(memoryForKindChoice({ kind: "anime", crf: 17 }, {}).crf).toBe(17);
+    // A CRF that comes from a chosen option is remembered as the option, not as a CRF.
+    expect(
+      memoryForKindChoice({ kind: "anime", crf: 17, options: ["crf-17", "subs-eng-jpn"] }, {}),
+    ).toMatchObject({ crf: null, options: ["crf-17", "subs-eng-jpn"] });
     // A config CRF is the new baseline, so it is not copied into memory either.
     expect(
       memoryForKindChoice({ kind: "anime", crf: 15 }, { kinds: { anime: { crf: 15 } } }).crf,
