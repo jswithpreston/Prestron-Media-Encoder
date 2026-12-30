@@ -35,11 +35,16 @@ function makePlan(overrides: Partial<EncodePlan> = {}): EncodePlan {
 }
 
 describe("buildArgs — structure", () => {
-  it("starts with -hide_banner -nostdin -n", () => {
+  it("starts with -hide_banner -nostdin -nostats -loglevel warning -n", () => {
     const args = buildArgs(makePlan(), caps7);
-    expect(args[0]).toBe("-hide_banner");
-    expect(args[1]).toBe("-nostdin");
-    expect(args[2]).toBe("-n");
+    expect(args.slice(0, 6)).toEqual([
+      "-hide_banner",
+      "-nostdin",
+      "-nostats",
+      "-loglevel",
+      "warning",
+      "-n",
+    ]);
   });
 
   it("contains -i <sourceFile>", () => {
@@ -49,11 +54,19 @@ describe("buildArgs — structure", () => {
     expect(args[iIdx + 1]).toBe("/media/shows/Show.S01E01.mkv");
   });
 
-  it("contains -map 0 -map -0:d", () => {
+  it("maps explicitly: real video, optional audio/subs/attachments (no blanket -map 0)", () => {
     const args = buildArgs(makePlan(), caps7);
-    expect(args).toContain("-map");
-    expect(args).toContain("0");
-    expect(args).toContain("-0:d");
+    const maps = args.flatMap((a, i) => (a === "-map" ? [args[i + 1]] : []));
+    expect(maps).toEqual(["0:V:0", "0:a?", "0:s?", "0:t?"]);
+    expect(args).not.toContain("-0:d");
+  });
+
+  it("restricts inputs to the file protocol and uses an absolute path", () => {
+    const args = buildArgs(makePlan({ sourceFile: "rel/Show.mkv" }), caps7);
+    const wl = args.indexOf("-protocol_whitelist");
+    expect(args[wl + 1]).toBe("file");
+    expect(wl).toBeLessThan(args.indexOf("-i"));
+    expect(args[args.indexOf("-i") + 1]?.startsWith("/")).toBe(true);
   });
 
   it("contains -map_chapters 0 and -map_metadata 0", () => {
@@ -75,25 +88,26 @@ describe("buildArgs — structure", () => {
     expect(args).not.toContain("-c");
   });
 
-  it("emits exactly one -c:v (encode action → libx265)", () => {
+  it("emits exactly one -c:v:0 (encode action → libx265)", () => {
     const args = buildArgs(makePlan({ videoAction: "encode" }), caps7);
-    const cvOccurrences = args.filter((a) => a === "-c:v");
+    const cvOccurrences = args.filter((a) => a === "-c:v:0");
     expect(cvOccurrences).toHaveLength(1);
-    expect(args[args.indexOf("-c:v") + 1]).toBe("libx265");
+    expect(args[args.indexOf("-c:v:0") + 1]).toBe("libx265");
+    expect(args).not.toContain("-c:v");
   });
 
-  it("emits exactly one -c:v (copy action → copy)", () => {
+  it("emits exactly one -c:v:0 (copy action → copy)", () => {
     const args = buildArgs(makePlan({ videoAction: "copy" }), caps7);
-    const cvOccurrences = args.filter((a) => a === "-c:v");
+    const cvOccurrences = args.filter((a) => a === "-c:v:0");
     expect(cvOccurrences).toHaveLength(1);
-    expect(args[args.indexOf("-c:v") + 1]).toBe("copy");
+    expect(args[args.indexOf("-c:v:0") + 1]).toBe("copy");
     expect(args).not.toContain("libx265");
   });
 
   it("encode action overrides video to libx265 while keeping other streams copy", () => {
     const args = buildArgs(makePlan({ videoAction: "encode" }), caps7);
-    // The single -c:v is the video encode override
-    expect(args[args.indexOf("-c:v") + 1]).toBe("libx265");
+    // The single -c:v:0 is the video encode override
+    expect(args[args.indexOf("-c:v:0") + 1]).toBe("libx265");
     // Audio/subtitle/attachment remain copy
     expect(args[args.indexOf("-c:a") + 1]).toBe("copy");
     expect(args[args.indexOf("-c:s") + 1]).toBe("copy");
@@ -112,7 +126,7 @@ describe("buildArgs — encode action", () => {
   it("encode action includes -c:v libx265", () => {
     const args = buildArgs(makePlan({ videoAction: "encode" }), caps7);
     // The last -c:v wins (video encode override after per-type copy defaults)
-    const lastCvIdx = args.lastIndexOf("-c:v");
+    const lastCvIdx = args.lastIndexOf("-c:v:0");
     expect(lastCvIdx).toBeGreaterThan(-1);
     expect(args[lastCvIdx + 1]).toBe("libx265");
   });
@@ -177,7 +191,7 @@ describe("buildArgs — x265-params", () => {
 describe("buildArgs — copy action", () => {
   it("copy action keeps all streams as copy (-c:a -c:s -c:t -c:v copy)", () => {
     const args = buildArgs(makePlan({ videoAction: "copy" }), caps7);
-    expect(args[args.indexOf("-c:v") + 1]).toBe("copy");
+    expect(args[args.indexOf("-c:v:0") + 1]).toBe("copy");
     expect(args[args.indexOf("-c:a") + 1]).toBe("copy");
     expect(args[args.indexOf("-c:s") + 1]).toBe("copy");
     expect(args[args.indexOf("-c:t") + 1]).toBe("copy");
@@ -222,5 +236,73 @@ describe("buildArgs — path safety", () => {
     for (const arg of args) {
       expect(arg).not.toContain("\n");
     }
+  });
+});
+
+describe("buildArgs — cover art and extra video (CORE-H1)", () => {
+  it("maps cover art explicitly, copies it and keeps attached_pic disposition", () => {
+    const args = buildArgs(
+      makePlan({
+        copyVideoStreams: [
+          { index: 3, attachedPic: true },
+          { index: 4, attachedPic: false },
+        ],
+      }),
+      caps7,
+    );
+    const maps = args.flatMap((a, i) => (a === "-map" ? [args[i + 1]] : []));
+    expect(maps.slice(0, 3)).toEqual(["0:V:0", "0:3", "0:4"]);
+    expect(args[args.indexOf("-c:v:0") + 1]).toBe("libx265");
+    expect(args[args.indexOf("-c:v:1") + 1]).toBe("copy");
+    expect(args[args.indexOf("-c:v:2") + 1]).toBe("copy");
+    expect(args[args.indexOf("-disposition:v:1") + 1]).toBe("attached_pic");
+    expect(args).not.toContain("-disposition:v:2");
+    // the encoder is only applied to stream 0
+    expect(args.filter((a) => a === "libx265")).toHaveLength(1);
+  });
+});
+
+describe("buildArgs — subtitles (CORE-H2)", () => {
+  it("converts mov_text to srt, copies others, drops unsupported ones", () => {
+    const args = buildArgs(
+      makePlan({
+        subtitleActions: [
+          { sourceIndex: 2, codec: "mov_text", action: "convert", outputCodec: "srt" },
+          { sourceIndex: 3, codec: "dvb_teletext", action: "drop" },
+          { sourceIndex: 4, codec: "ass", action: "copy" },
+        ],
+      }),
+      caps7,
+    );
+    const maps = args.flatMap((a, i) => (a === "-map" ? [args[i + 1]] : []));
+    expect(maps).toEqual(["0:V:0", "0:a?", "0:2", "0:4", "0:t?"]);
+    expect(args[args.indexOf("-c:s:0") + 1]).toBe("srt");
+    expect(args[args.indexOf("-c:s:1") + 1]).toBe("copy");
+    expect(args).not.toContain("-c:s:2");
+    expect(args).not.toContain("-c:s");
+  });
+});
+
+describe("buildArgs — HDR extras", () => {
+  it("emits extraVideoArgs after the encoder args", () => {
+    const args = buildArgs(
+      makePlan({ extraVideoArgs: ["-color_primaries", "bt2020", "-color_trc", "smpte2084"] }),
+      caps7,
+    );
+    expect(args[args.indexOf("-color_primaries") + 1]).toBe("bt2020");
+    expect(args[args.indexOf("-color_trc") + 1]).toBe("smpte2084");
+  });
+});
+
+describe("buildArgs — branding does not overwrite source tags (UI-M11)", () => {
+  it("skips tags the source already has", () => {
+    const args = buildArgs(makePlan({ brandingSkipTags: ["comment"] }), caps7);
+    expect(args.some((a) => a.startsWith("comment="))).toBe(false);
+    expect(args).toContain("encoding_tool=Encoded by PrestonCash");
+  });
+
+  it("skips both when the source has both", () => {
+    const args = buildArgs(makePlan({ brandingSkipTags: ["comment", "encoding_tool"] }), caps7);
+    expect(args).not.toContain("-metadata");
   });
 });

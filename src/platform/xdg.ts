@@ -64,7 +64,7 @@ export function getXdgPathsEnsured(): XdgPaths {
   const dirs: string[] = [paths.data, paths.config, paths.log, paths.cache, paths.temp];
   try {
     for (const dir of dirs) {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
     return paths;
   } catch {
@@ -84,7 +84,7 @@ export function getXdgPathsEnsured(): XdgPaths {
       fallbackPaths.temp,
     ]) {
       try {
-        mkdirSync(fDir, { recursive: true });
+        mkdirSync(fDir, { recursive: true, mode: 0o700 });
       } catch {
         /* ignore */
       }

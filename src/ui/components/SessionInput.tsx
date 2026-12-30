@@ -68,8 +68,8 @@ export function SessionInput({
       }
 
       // 2. 'q' quick-quit on empty input
-      if (currentValue === "" && input === "q" && !key.ctrl && !key.meta) {
-        onQuit?.();
+      if (onQuit && currentValue === "" && input === "q" && !key.ctrl && !key.meta) {
+        onQuit();
         return;
       }
 
@@ -135,6 +135,27 @@ export function SessionInput({
         } else {
           onSlashClose?.();
         }
+        return;
+      }
+
+      // 7a. A chunk such as "/profile\r" (fast typing, PTY) carries its own trailing
+      // Enter: append the text, then submit. A chunk with newlines in the middle is a
+      // multi-line paste: join the lines with spaces and do NOT submit.
+      if (input.length > 1 && /[\r\n]/.test(input) && !key.ctrl && !key.meta) {
+        const body = input.replace(/[\r\n]+$/, "");
+        if (!/[\r\n]/.test(body)) {
+          const trimmed = (currentValue + body).trim();
+          updateValue("");
+          setHistoryIndex(-1);
+          setSavedDraft("");
+          onSlashClose?.();
+          if (trimmed) onSubmit(trimmed);
+          return;
+        }
+        const joined = currentValue + body.replace(/[\r\n]+/g, " ");
+        updateValue(joined);
+        if (joined.startsWith("/") && !joined.includes(" ")) onSlashTrigger?.(joined);
+        else onSlashClose?.();
         return;
       }
 

@@ -4,7 +4,7 @@
   "description": "Interactive TUI batch video encoder built on Node 22 and FFmpeg. Auto-classifies movies, series, and anime with strict output verification.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "bin": {
     "prestron": "dist/bin/prestron.js",
@@ -12,6 +12,7 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
     "README.md",
     "LICENSE"
   ],
@@ -26,7 +27,11 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "prepublishOnly": "npm run typecheck && npm run lint && npm run test && npm run build"
+    "prepublishOnly": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "test:e2e": "npm run build && vitest run --config vitest.e2e.config.ts",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release:tag": "changeset tag"
   },
   "keywords": [
     "ffmpeg",
@@ -44,33 +49,32 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+"
+    "url": "git+https://github.com/jswithpreston/Prestron-Media-Encoder.git"
   },
   "bugs": {
     "url": "https://github.com/jswithpreston/Prestron-Media-Encoder/issues"
   },
   "homepage": "https://github.com/jswithpreston/Prestron-Media-Encoder#readme",
   "dependencies": {
-    "@inkjs/ui": "^2.0.0",
-    "cli-progress": "^3.12.0",
     "commander": "^12.1.0",
     "env-paths": "^3.0.0",
     "execa": "^9.3.0",
     "ink": "^5.0.1",
-    "ora": "^8.1.0",
     "react": "^18.3.1",
     "string-width": "^8.3.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@changesets/cli": "^2.27.9",
     "@commitlint/cli": "^19.4.1",
     "@commitlint/config-conventional": "^19.4.1",
-    "@types/cli-progress": "^3.11.6",
+    "@eslint/js": "^9.10.0",
     "@types/node": "^22.7.5",
     "@types/react": "^18.3.5",
     "@vitest/coverage-v8": "^2.1.1",
     "eslint": "^9.10.0",
     "ink-testing-library": "^3.0.0",
+    "node-pty": "^1.0.0",
     "prettier": "^3.3.3",
     "tsup": "^8.3.0",
     "tsx": "^4.19.1",

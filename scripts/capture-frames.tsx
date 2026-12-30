@@ -104,7 +104,8 @@ const mockFiles: BatchFile[] = [
     plan: {
       sourceFile: "/media/TV/Breaking Bad/Season 1/S01E02 - Cat's in the Bag.mkv",
       outputFile: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E02 - Cat's in the Bag.mkv",
-      partFile: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E02 - Cat's in the Bag.mkv.part",
+      partFile:
+        "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E02 - Cat's in the Bag.mkv.part",
       estimatedOutputDir: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded",
       video: { encoder: "libx265", crf: 22, preset: "medium", pixFmt: "yuv420p10le" },
       audio: [],
@@ -145,8 +146,10 @@ const mockFiles: BatchFile[] = [
     },
     plan: {
       sourceFile: "/media/TV/Breaking Bad/Season 1/S01E03 - And the Bag's in the River.mkv",
-      outputFile: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv",
-      partFile: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv.part",
+      outputFile:
+        "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv",
+      partFile:
+        "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv.part",
       estimatedOutputDir: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded",
       video: { encoder: "libx265", crf: 22, preset: "medium", pixFmt: "yuv420p10le" },
       audio: [],
@@ -180,7 +183,7 @@ const startup = render(
     />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} />
     <StatusBar profile="series" fileCount={3} mouseActive={false} />
-  </Box>
+  </Box>,
 );
 patchStdin(startup.stdin);
 console.log(startup.lastFrame());
@@ -196,7 +199,7 @@ const slash = render(
     <SlashPalette onCommand={() => {}} mouseEnabled={false} filterQuery="/" />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} />
     <StatusBar profile="series" fileCount={3} mouseActive={false} />
-  </Box>
+  </Box>,
 );
 patchStdin(slash.stdin);
 console.log(slash.lastFrame());
@@ -218,7 +221,7 @@ const encodePanel = render(
     />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} disabled={true} />
     <StatusBar profile="series" fileCount={3} mouseActive={true} />
-  </Box>
+  </Box>,
 );
 patchStdin(encodePanel.stdin);
 console.log(encodePanel.lastFrame());
@@ -238,15 +241,31 @@ const confirmPrompt = render(
       paddingX={1}
       marginBottom={1}
     >
-      <Text bold color="yellow">Encode Confirmation</Text>
+      <Text bold color="yellow">
+        Encode Confirmation
+      </Text>
       <Box marginY={1}>
-        <Text>Encode <Text bold color="cyan">3</Text> files using profile <Text bold color="cyan">series</Text>? [<Text bold color="green">Y</Text>/n]: </Text>
+        <Text>
+          Encode{" "}
+          <Text bold color="cyan">
+            3
+          </Text>{" "}
+          files using profile{" "}
+          <Text bold color="cyan">
+            series
+          </Text>
+          ? [
+          <Text bold color="green">
+            Y
+          </Text>
+          /n]:{" "}
+        </Text>
       </Box>
       <Text dimColor>(Press Y or Enter to start, n or Esc to return to checklist)</Text>
     </Box>
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} disabled={true} />
     <StatusBar profile="series" fileCount={3} mouseActive={true} />
-  </Box>
+  </Box>,
 );
 patchStdin(confirmPrompt.stdin);
 console.log(confirmPrompt.lastFrame());
@@ -270,14 +289,10 @@ const activeFileInProgress = {
 const encoding = render(
   <Box flexDirection="column">
     <CompactHeader version="0.1.0-alpha.5" rootDir="/media/TV/Breaking Bad/Season 1" />
-    <LiveProgressLine
-      activeFile={activeFileInProgress}
-      currentIndex={0}
-      totalFiles={3}
-    />
+    <LiveProgressLine activeFile={activeFileInProgress} currentIndex={0} totalFiles={3} />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} />
     <StatusBar profile="series" fileCount={3} mouseActive={false} />
-  </Box>
+  </Box>,
 );
 patchStdin(encoding.stdin);
 console.log(encoding.lastFrame());
@@ -304,7 +319,8 @@ const resultsData = [
   },
   {
     sourcePath: "/media/TV/Breaking Bad/Season 1/S01E03 - And the Bag's in the River.mkv",
-    outputPath: "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv",
+    outputPath:
+      "/media/TV/Breaking Bad/Season 1/Prestron-Encoded/S01E03 - And the Bag's in the River.mkv",
     sourceSizeBytes: 2_100_000_000,
     outputSizeBytes: 1_040_000_000,
     state: "done" as const,
@@ -319,7 +335,7 @@ const results = render(
     />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} />
     <StatusBar profile="series" fileCount={3} mouseActive={false} />
-  </Box>
+  </Box>,
 );
 patchStdin(results.stdin);
 console.log(results.lastFrame());
@@ -332,14 +348,10 @@ console.log("\n=== STATE 7: EMPTY FOLDER ===");
 const emptyFolder = render(
   <Box flexDirection="column">
     <Banner version="0.1.0-alpha.5" columns={80} isUtf8={true} hasColor={false} />
-    <StartupCard
-      rootDir="/media/EmptyDir"
-      files={[]}
-      ffmpegCaps={mockFfmpegCaps}
-    />
+    <StartupCard rootDir="/media/EmptyDir" files={[]} ffmpegCaps={mockFfmpegCaps} />
     <SessionInput onSubmit={() => {}} onSlashTrigger={() => {}} />
     <StatusBar profile="series" fileCount={0} mouseActive={false} />
-  </Box>
+  </Box>,
 );
 patchStdin(emptyFolder.stdin);
 console.log(emptyFolder.lastFrame());

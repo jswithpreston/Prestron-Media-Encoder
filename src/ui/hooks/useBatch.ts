@@ -13,24 +13,32 @@
  */
 
 import { useState, useCallback, useRef } from "react";
-import { basename, dirname } from "node:path";
-import { mkdir, rename, stat, unlink } from "node:fs/promises";
-import { execa } from "execa";
+import { dirname } from "node:path";
 import { scanDirectory } from "../../core/scanner/index.js";
+import type { ParsedEpisode } from "../../core/scanner/episodeParser.js";
 import { type MediaInfo } from "../../core/probe/index.js";
 import { probeBatch } from "../../core/probe/batchProbe.js";
-import { classify } from "../../core/classifier/index.js";
-import { buildPlan, type EncodePlan } from "../../core/policy/planBuilder.js";
-import { buildArgs } from "../../core/ffmpeg/argBuilder.js";
-import { runEncode } from "../../core/ffmpeg/runner.js";
-import { verifyOutput } from "../../core/verify/index.js";
-import { checkDiskSpace } from "../../core/ffmpeg/diskSpace.js";
+import { type EncodePlan } from "../../core/policy/planBuilder.js";
 import { openJournalStore } from "../../core/jobs/journalDb.js";
-import { recoverFolder } from "../../core/jobs/recovery.js";
-import type { ProcessRunner } from "../../core/ffmpeg/capabilities.js";
+import { scanOptionsForKind } from "../../cli/kinds.js";
+import type { MediaKind } from "../../core/media/kind.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 import type { EncodeProgress } from "../../core/ffmpeg/progressParser.js";
 import type { FfmpegCapabilities } from "../../core/ffmpeg/capabilities.js";
+import { execaRunner } from "../../platform/execaRunner.js";
+import { setResumeHint } from "../../platform/signals.js";
+import { DEFAULT_OPTIONS, type NormalizedOptions } from "../../cli/batchOptions.js";
+import {
+  buildFilePlan,
+  checkDiskPerOutputDir,
+  disambiguateRunFiles,
+  openBatchSession,
+  runBatch,
+  type RunFile,
+  type BatchRunSummary,
+} from "../../cli/batchRunner.js";
+import { inspectResume } from "../../cli/resume.js";
+import { ExitError } from "../../cli/errors.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,6 +53,8 @@ export interface BatchFile {
   sourceSizeBytes: number;
   sourceMtimeMs: number;
   mediaInfo: MediaInfo | null;
+  /** Parsed episode info from the scanner (used for naming). */
+  episode: ParsedEpisode | null;
   plan: EncodePlan | null;
   phase: FilePhase;
   progress: EncodeProgress | null;
@@ -69,6 +79,7 @@ export interface BatchState {
 }
 
 export interface BatchOptions {
+  kind?: MediaKind | null | undefined;
   profile?: ProfileName | undefined;
   crfOverride?: number | undefined;
   presetOverride?: string | undefined;
@@ -82,31 +93,39 @@ export interface BatchOptions {
 
 export interface UseBatchReturn {
   state: BatchState;
-  /** Scan rootDir and probe all files. */
-  startScan: (rootDir: string) => Promise<BatchFile[]>;
-  /** Apply a profile to all planned files (or rebuild plans if already done). */
-  applyProfile: (profile: ProfileName, caps: FfmpegCapabilities) => void;
-  /** Start encoding the files at the given indices. */
-  startEncoding: (selectedIndices: number[], caps: FfmpegCapabilities) => Promise<void>;
-  /** Abort the current encode. */
-  abort: () => void;
+  /** Scan rootDir and probe all files (read-only: no recovery, no lock). */
+  /** Scan + probe. `kind` overrides the configured kind for choosing video vs audio files. */
+  startScan: (rootDir: string, kind?: MediaKind | null) => Promise<BatchFile[]>;
+  /** (Re)build plans for all files. `overrides` lets callers apply settings not yet re-rendered. */
+  applyProfile: (
+    profile: ProfileName,
+    caps: FfmpegCapabilities,
+    overrides?: Partial<BatchOptions>,
+  ) => void;
+  /**
+   * Encode the files at the given indices. Resolves with the FINAL file states
+   * (not a stale closure). Rejects with an Error if the run could not start.
+   */
+  startEncoding: (selectedIndices: number[], caps: FfmpegCapabilities) => Promise<BatchFile[]>;
+  /** Abort the current encode and wait for it to wind down. */
+  abort: () => Promise<void>;
   /** Reset to idle state. */
   reset: () => void;
+  /** Summary of the last finished run, if any. */
+  lastSummary: () => BatchRunSummary | null;
 }
 
-// ---------------------------------------------------------------------------
-// Runner (injected so tests can fake it)
-// ---------------------------------------------------------------------------
-
-function makeExecaRunner(_ffprobeBinary = "ffprobe"): ProcessRunner {
+function toNormalized(o: BatchOptions, profileOverride?: ProfileName): NormalizedOptions {
+  const profile = profileOverride ?? o.profile ?? DEFAULT_OPTIONS.profile;
   return {
-    async run(binary, args) {
-      const result = await execa(binary, args, { reject: false });
-      if (result.exitCode === undefined) {
-        throw Object.assign(new Error(`${binary}: not found`), { code: "ENOENT" });
-      }
-      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
-    },
+    profile,
+    crf: o.crfOverride ?? null,
+    preset: o.presetOverride ?? null,
+    force: o.force ?? false,
+    overwrite: o.overwrite ?? false,
+    namingTemplate: null,
+    branding: o.brandingEnabled !== false,
+    kind: o.kind ?? null,
   };
 }
 
@@ -131,420 +150,313 @@ const INITIAL_STATE: BatchState = {
 export function useBatch(options: BatchOptions = {}): UseBatchReturn {
   const [state, setState] = useState<BatchState>(INITIAL_STATE);
   const abortRef = useRef<AbortController | null>(null);
+  const runRef = useRef<Promise<unknown> | null>(null);
+  const summaryRef = useRef<BatchRunSummary | null>(null);
   const optionsRef = useRef<BatchOptions>(options);
   optionsRef.current = options;
+  /** Source of truth for files; React state mirrors it. Avoids stale closures. */
+  const filesRef = useRef<BatchFile[]>([]);
+  const rootRef = useRef<string>("");
+
+  const setFiles = useCallback(
+    (update: (files: BatchFile[]) => BatchFile[], extra?: Partial<BatchState>) => {
+      filesRef.current = update(filesRef.current);
+      const next = filesRef.current;
+      setState((s) => ({ ...s, ...extra, files: next }));
+    },
+    [],
+  );
+
+  const patchFile = useCallback(
+    (idx: number, patch: Partial<BatchFile>, extra?: Partial<BatchState>) => {
+      setFiles((files) => files.map((f, i) => (i === idx ? { ...f, ...patch } : f)), extra);
+    },
+    [setFiles],
+  );
 
   const reset = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    filesRef.current = [];
     setState(INITIAL_STATE);
   }, []);
 
   // -------------------------------------------------------------------------
-  // startScan
+  // startScan — READ ONLY. Never runs recovery or takes the lock.
   // -------------------------------------------------------------------------
 
-  const startScan = useCallback(async (rootDir: string): Promise<BatchFile[]> => {
-    setState((s) => ({
-      ...s,
-      phase: "scanning",
-      rootDir,
-      files: [],
-      error: null,
-    }));
-
-    try {
-      // Recovery check
-      const recoveryStore = openJournalStore();
-      const recovery = await recoverFolder(recoveryStore, rootDir);
-      const hasUnfinishedBatch = recoveryStore.getActiveBatch(rootDir) !== undefined;
-      const recoveryMessages: string[] = [];
-      for (const p of recovery.stalePartFilesRemoved) {
-        recoveryMessages.push(`Removed stale .part: ${basename(p)}`);
-      }
-      for (const p of recovery.jobsRequeued) {
-        recoveryMessages.push(`Re-queued: ${basename(p)}`);
-      }
-      recoveryStore.close();
-
+  const startScan = useCallback(
+    async (rootDir: string, kindOverride?: MediaKind | null): Promise<BatchFile[]> => {
+      rootRef.current = rootDir;
+      filesRef.current = [];
       setState((s) => ({
         ...s,
-        phase: "probing",
-        hasUnfinishedBatch,
-        recoveryMessages,
+        phase: "scanning",
+        rootDir,
+        files: [],
+        error: null,
       }));
 
-      // Scan
-      const scanResult = await scanDirectory(rootDir);
-
-      // Probe each file with bounded concurrency (4) and probe caching
-      const runner = makeExecaRunner(optionsRef.current.ffprobePath ?? "ffprobe");
-      const store = openJournalStore();
-      let probeItems;
       try {
-        probeItems = await probeBatch(scanResult.files, runner, {
-          journalStore: store,
-          concurrency: 4,
-          ffprobeBinary: optionsRef.current.ffprobePath ?? "ffprobe",
-          timeoutMs: 30_000,
-          onProgress: (probed, total) => {
-            setState((s) => ({
-              ...s,
-              probeProgress: { probed, total },
-            }));
-          },
-        });
-      } finally {
-        store.close();
-      }
-
-      const batchFiles: BatchFile[] = probeItems.map((item) => {
-        if (!item.mediaInfo) {
-          return {
-            path: item.scannedFile.path,
-            sourceSizeBytes: item.scannedFile.sizeBytes,
-            sourceMtimeMs: item.scannedFile.mtimeMs,
-            mediaInfo: null,
-            plan: null,
-            phase: "failed",
-            progress: null,
-            outputSizeBytes: null,
-            error: item.error ?? "Probe failed",
-          };
+        let hasUnfinishedBatch = false;
+        const recoveryMessages: string[] = [];
+        const inspectStore = openJournalStore();
+        try {
+          const info = await inspectResume(inspectStore, rootDir);
+          hasUnfinishedBatch = inspectStore.getActiveBatch(rootDir) !== undefined;
+          for (const w of inspectStore.warnings ?? [])
+            recoveryMessages.push(`Journal warning: ${w}`);
+          if (info.wouldRequeue.length > 0) {
+            recoveryMessages.push(
+              `${String(info.wouldRequeue.length)} unfinished job(s) from a previous run — use /resume to continue`,
+            );
+          }
+        } finally {
+          inspectStore.close();
         }
 
-        return {
+        setState((s) => ({
+          ...s,
+          phase: "probing",
+          hasUnfinishedBatch,
+          recoveryMessages,
+        }));
+
+        const scanKind =
+          kindOverride === undefined ? (optionsRef.current.kind ?? null) : kindOverride;
+        let scanResult = await scanDirectory(rootDir, scanOptionsForKind(scanKind));
+        // No kind chosen yet and no video files: a music folder, so look for audio files instead.
+        if (scanKind === null && scanResult.files.length === 0) {
+          const audioScan = await scanDirectory(rootDir, { mediaClass: "audio" });
+          if (audioScan.files.length > 0) scanResult = audioScan;
+        }
+
+        const ffprobeBinary = optionsRef.current.ffprobePath ?? "ffprobe";
+        const store = openJournalStore();
+        let probeItems;
+        try {
+          probeItems = await probeBatch(scanResult.files, execaRunner, {
+            journalStore: store,
+            concurrency: 4,
+            ffprobeBinary,
+            timeoutMs: 30_000,
+            onProgress: (probed, total) => {
+              setState((s) => ({
+                ...s,
+                probeProgress: { probed, total },
+              }));
+            },
+          });
+        } finally {
+          store.close();
+        }
+
+        const batchFiles: BatchFile[] = probeItems.map((item) => ({
           path: item.scannedFile.path,
           sourceSizeBytes: item.scannedFile.sizeBytes,
           sourceMtimeMs: item.scannedFile.mtimeMs,
-          mediaInfo: item.mediaInfo,
+          mediaInfo: item.mediaInfo ?? null,
+          episode: item.scannedFile.episode,
           plan: null,
-          phase: "pending",
+          phase: item.mediaInfo ? "pending" : "failed",
           progress: null,
           outputSizeBytes: null,
-          error: null,
-        };
-      });
+          error: item.mediaInfo ? null : (item.error ?? "Probe failed"),
+        }));
 
-      setState((s) => ({
-        ...s,
-        phase: "ready",
-        files: batchFiles,
-        probeProgress: null,
-      }));
-      return batchFiles;
-    } catch (err) {
-      setState((s) => ({
-        ...s,
-        phase: "error",
-        error: err instanceof Error ? err.message : String(err),
-      }));
-      return [];
-    }
-  }, []);
+        setFiles(() => batchFiles, { phase: "ready", probeProgress: null });
+        return batchFiles;
+      } catch (err) {
+        setState((s) => ({
+          ...s,
+          phase: "error",
+          error: err instanceof Error ? err.message : String(err),
+        }));
+        return [];
+      }
+    },
+    [setFiles],
+  );
 
   // -------------------------------------------------------------------------
   // applyProfile
   // -------------------------------------------------------------------------
 
-  const applyProfile = useCallback((profile: ProfileName, caps: FfmpegCapabilities) => {
-    setState((s) => {
-      const updatedFiles = s.files.map((f) => {
-        if (!f.mediaInfo) return f;
-        const parentDir = dirname(f.path);
-        const parentDirName = basename(parentDir);
-        const classification = classify({
-          filePath: f.path,
-          parentDirName,
-          parsedEpisode: null,
-          mediaInfo: f.mediaInfo,
-        });
-        const plan = buildPlan(f.mediaInfo, classification, caps, {
-          profileOverride: profile,
-          crfOverride: optionsRef.current.crfOverride,
-          presetOverride: optionsRef.current.presetOverride,
-          force: optionsRef.current.force,
-          brandingEnabled: optionsRef.current.brandingEnabled,
-        });
-        return { ...f, plan };
-      });
-      return { ...s, files: updatedFiles };
-    });
-  }, []);
-
-  // -------------------------------------------------------------------------
-  // startEncoding
-  // -------------------------------------------------------------------------
-
-  const startEncoding = useCallback(
-    async (selectedIndices: number[], caps: FfmpegCapabilities) => {
-      abortRef.current = new AbortController();
-      const signal = abortRef.current.signal;
-
-      setState((s) => ({ ...s, phase: "encoding" }));
-
-      const store = openJournalStore();
-      const batch =
-        store.getActiveBatch(state.rootDir) ??
-        store.createBatch({
-          rootPath: state.rootDir,
-          createdAt: Date.now(),
-          status: "active",
-          optionsJson: JSON.stringify(options),
-        });
-
-      const runner = makeExecaRunner(optionsRef.current.ffprobePath ?? "ffprobe");
-      const ffmpegPath = optionsRef.current.ffmpegPath ?? "ffmpeg";
-
-      for (const idx of selectedIndices) {
-        if (signal.aborted) break;
-
-        const fileState = state.files[idx];
-        if (!fileState?.plan) continue;
-        const { plan, mediaInfo } = fileState;
-        if (!mediaInfo) continue;
-
-        // Mark encoding
-        setState((s) => {
-          const files = [...s.files];
-          const f = files[idx];
-          if (f) files[idx] = { ...f, phase: "encoding" };
-          return { ...s, files, activeFileIndex: idx };
-        });
-
-        // Disk space check
-        const diskCheck = await checkDiskSpace(plan.estimatedOutputDir, fileState.sourceSizeBytes);
-        if (!diskCheck.available) {
-          setState((s) => {
-            const files = [...s.files];
-            const f = files[idx];
-            if (f) files[idx] = { ...f, phase: "failed", error: diskCheck.message };
-            return { ...s, files };
-          });
-          continue;
-        }
-
-        // Create output dir
-        await mkdir(plan.estimatedOutputDir, { recursive: true });
-
-        // Register/find job
-        let job =
-          store.findJobBySourcePath(plan.sourceFile) ??
-          store.createJob({
-            batchId: batch.id,
-            sourcePath: plan.sourceFile,
-            sourceSize: fileState.sourceSizeBytes,
-            sourceMtimeMs: fileState.sourceMtimeMs,
-            outputPath: plan.outputFile,
-            state: "pending",
-            planJson: JSON.stringify(plan),
-            attempts: 0,
-          });
-
-        // Skip existing outputs unless --overwrite
-        if (!optionsRef.current.overwrite) {
+  const applyProfile = useCallback(
+    (profile: ProfileName, caps: FfmpegCapabilities, overrides?: Partial<BatchOptions>) => {
+      const opts = toNormalized({ ...optionsRef.current, ...overrides }, profile);
+      setFiles((files) => {
+        const planned = files.map((f) => {
+          if (!f.mediaInfo) return f;
           try {
-            const existing = await stat(plan.outputFile);
-            if (existing.size > 0) {
-              setState((s) => {
-                const files = [...s.files];
-                const f = files[idx];
-                if (f) files[idx] = { ...f, phase: "skipped", outputSizeBytes: existing.size };
-                return { ...s, files };
-              });
-              if (job.state !== "done") {
-                store.transitionJobState(job.id, job.state, "done", {
-                  outputSize: existing.size,
-                  finishedAt: Date.now(),
-                });
-              }
-              continue;
-            }
-          } catch {
-            // Doesn't exist, proceed
+            const plan = buildFilePlan(
+              { path: f.path, parentDir: dirname(f.path), episode: f.episode },
+              f.mediaInfo,
+              caps,
+              opts,
+            );
+            return { ...f, plan, error: null };
+          } catch (err) {
+            return {
+              ...f,
+              plan: null,
+              phase: "failed" as const,
+              error: err instanceof Error ? err.message : String(err),
+            };
           }
-        }
-
-        if (job.state !== "pending") {
-          store.resetJobToPending(job.id);
-          job = store.getJob(job.id) ?? job;
-        }
-
-        store.transitionJobState(job.id, "pending", "encoding", { startedAt: Date.now() });
-
-        // Encode
-        const encodeStartTime = Date.now();
-        const args = buildArgs(plan, caps);
-        let encodeResult;
-        try {
-          encodeResult = await runEncode(args, {
-            ffmpegBinary: ffmpegPath,
-            sourceDurationSecs: mediaInfo.durationSecs,
-            signal,
-            onChildStart: (pid) => {
-              try {
-                store.transitionJobState(job.id, "encoding", "encoding", {
-                  ffmpegPid: pid,
-                });
-              } catch {
-                /* ignore if state already changed */
-              }
-            },
-            onProgress: (p) => {
-              setState((s) => {
-                const files = [...s.files];
-                const f = files[idx];
-                if (f) files[idx] = { ...f, progress: p };
-                return { ...s, files };
-              });
-            },
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setState((s) => {
-            const files = [...s.files];
-            const f = files[idx];
-            if (f) files[idx] = { ...f, phase: "failed", error: msg };
-            return { ...s, files };
-          });
-          store.transitionJobState(job.id, "encoding", "failed", {
-            error: msg,
-            finishedAt: Date.now(),
-          });
-          continue;
-        }
-
-        if (!encodeResult.ok) {
-          const msg = encodeResult.error ?? "Encode failed";
-          setState((s) => {
-            const files = [...s.files];
-            const f = files[idx];
-            if (f) files[idx] = { ...f, phase: "failed", error: msg };
-            return { ...s, files };
-          });
-          try {
-            await unlink(plan.partFile);
-          } catch {
-            /* ignore */
-          }
-          store.transitionJobState(job.id, "encoding", "failed", {
-            error: msg,
-            finishedAt: Date.now(),
-          });
-          continue;
-        }
-
-        // Verify
-        setState((s) => {
-          const files = [...s.files];
-          const f = files[idx];
-          if (f) files[idx] = { ...f, phase: "verifying" };
-          return { ...s, files };
         });
-        store.transitionJobState(job.id, "encoding", "verifying");
-
-        const verifyResult = await verifyOutput(
-          plan.partFile,
-          runner,
-          {
-            sourceDurationSecs: mediaInfo.durationSecs,
-            sourceAudioCount: mediaInfo.audio.length,
-            sourceSubtitleCount: mediaInfo.subtitles.length,
-            sourceChapterCount: mediaInfo.chapterCount,
-            sourceChapters: mediaInfo.chapters,
-            sourceIsHdr: mediaInfo.video.isHdr,
-            sourceWidth: mediaInfo.video.width,
-            sourceHeight: mediaInfo.video.height,
-          },
-          optionsRef.current.ffprobePath ?? "ffprobe",
-          ffmpegPath,
+        // Unique output names across the whole batch.
+        const withPlan = planned.filter((f) => f.plan !== null);
+        const unique = disambiguateRunFiles(
+          withPlan.flatMap((f) => (f.plan ? [{ plan: f.plan }] : [])),
         );
-
-        if (!verifyResult.ok) {
-          const msg = `Verify failed: ${verifyResult.failedCheck ?? "unknown"}`;
-          setState((s) => {
-            const files = [...s.files];
-            const f = files[idx];
-            if (f) files[idx] = { ...f, phase: "failed", error: msg };
-            return { ...s, files };
-          });
-          try {
-            await unlink(plan.partFile);
-          } catch {
-            /* ignore */
-          }
-          store.transitionJobState(job.id, "verifying", "failed", {
-            error: msg,
-            finishedAt: Date.now(),
-          });
-          continue;
-        }
-
-        // Promote
-        await rename(plan.partFile, plan.outputFile);
-        const outStat = await stat(plan.outputFile);
-        const outputSizeBytes = outStat.size;
-
-        // Record into empirical history table for calibration
-        const nonVideoBytes = Math.min(mediaInfo.sizeBytes, Math.max(0, mediaInfo.nonVideoSizeBytes));
-        const inputVideoBytes = Math.max(1, mediaInfo.sizeBytes - nonVideoBytes);
-        const outputVideoBytes = Math.max(0, outputSizeBytes - nonVideoBytes);
-
-        try {
-          store.recordEncodeHistory({
-            sourcePath: mediaInfo.path,
-            sourceSizeBytes: mediaInfo.sizeBytes,
-            outputSizeBytes,
-            sourceCodec: mediaInfo.video.codec,
-            targetCodec: plan.profile.codec,
-            profileName: plan.profile.name,
-            crf: plan.profile.crf,
-            preset: plan.profile.preset,
-            bpp: mediaInfo.video.bpp,
-            durationSecs: mediaInfo.durationSecs,
-            encodeDurationMs: Date.now() - encodeStartTime,
-            compressionRatio: Number((outputSizeBytes / mediaInfo.sizeBytes).toFixed(3)),
-            videoCompressionRatio: Number((outputVideoBytes / inputVideoBytes).toFixed(3)),
-            timestamp: Date.now(),
-          });
-        } catch {
-          /* ignore history record error */
-        }
-
-        setState((s) => {
-          const files = [...s.files];
-          const f = files[idx];
-          if (f) files[idx] = { ...f, phase: "done", outputSizeBytes };
-          return { ...s, files };
+        let k = 0;
+        return planned.map((f) => {
+          if (f.plan === null) return f;
+          const plan = unique[k++]?.plan ?? f.plan;
+          return { ...f, plan };
         });
-        store.transitionJobState(job.id, "verifying", "done", {
-          outputSize: outputSizeBytes,
-          finishedAt: Date.now(),
-        });
-      }
-
-      // Update batch
-      const finalFiles = state.files;
-      const anyFailed = finalFiles.some((f) => f.phase === "failed");
-      store.updateBatch(batch.id, {
-        status: anyFailed ? "partial" : "done",
-        finishedAt: Date.now(),
       });
-      store.close();
-
-      setState((s) => ({ ...s, phase: "done", activeFileIndex: -1 }));
     },
-    [state.rootDir, state.files, options],
+    [setFiles],
   );
 
   // -------------------------------------------------------------------------
-  // abort
+  // startEncoding — shared runner (lock -> recovery -> batch -> run)
   // -------------------------------------------------------------------------
 
-  const abort = useCallback(() => {
+  const startEncoding = useCallback(
+    async (selectedIndices: number[], caps: FfmpegCapabilities): Promise<BatchFile[]> => {
+      const rootDir = rootRef.current || state.rootDir;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      summaryRef.current = null;
+
+      const o = optionsRef.current;
+      const ffmpegPath = o.ffmpegPath ?? "ffmpeg";
+      const ffprobePath = o.ffprobePath ?? "ffprobe";
+
+      // Selected files that have a plan and probe data.
+      const indexMap: number[] = [];
+      const runFiles: RunFile[] = [];
+      for (const idx of selectedIndices) {
+        const f = filesRef.current[idx];
+        if (!f?.plan || !f.mediaInfo) continue;
+        indexMap.push(idx);
+        runFiles.push({
+          plan: f.plan,
+          mediaInfo: f.mediaInfo,
+          sourceSizeBytes: f.sourceSizeBytes,
+          sourceMtimeMs: f.sourceMtimeMs,
+        });
+      }
+
+      setState((s) => ({ ...s, phase: "encoding", error: null }));
+
+      const store = openJournalStore();
+      let release: (() => void) | null = null;
+      let resolveRun: () => void = () => undefined;
+      runRef.current = new Promise<void>((res) => {
+        resolveRun = res;
+      });
+      try {
+        const options = toNormalized(o);
+        let session;
+        try {
+          session = await openBatchSession({ store, rootDir, options });
+        } catch (err) {
+          throw err instanceof ExitError ? new Error(err.message.replace(/^Error: /, "")) : err;
+        }
+        release = session.release;
+        setResumeHint(rootDir);
+
+        const recMsgs: string[] = [
+          ...session.recovery.jobsExhausted.map((p) => `Failed, retries exhausted: ${p}`),
+          ...session.recovery.pidsStillRunning.map(
+            (pid) => `ffmpeg PID ${String(pid)} from a previous run is still running`,
+          ),
+          ...session.recovery.stalePartFilesRemoved.map((p) => `Removed stale .part: ${p}`),
+          ...session.recovery.jobsRequeued.map((p) => `Re-queued: ${p}`),
+        ];
+        if (recMsgs.length > 0) {
+          setState((s) => ({ ...s, recoveryMessages: recMsgs }));
+        }
+
+        const disk = await checkDiskPerOutputDir(runFiles);
+        if (!disk.ok) throw new Error(disk.failure ?? "Insufficient disk space");
+
+        const summary = await runBatch({
+          store,
+          batch: session.batch,
+          files: runFiles,
+          caps,
+          ffmpegPath,
+          ffprobePath,
+          overwrite: options.overwrite,
+          controller,
+          runner: execaRunner,
+          verifiablePartials: session.recovery.verifiablePartials,
+          events: {
+            onFileStart: (i) => {
+              const idx = indexMap[i];
+              if (idx !== undefined) {
+                patchFile(
+                  idx,
+                  { phase: "encoding", progress: null, error: null },
+                  { activeFileIndex: idx },
+                );
+              }
+            },
+            onPhase: (i, phase) => {
+              const idx = indexMap[i];
+              if (idx !== undefined) patchFile(idx, { phase });
+            },
+            onProgress: (i, p) => {
+              const idx = indexMap[i];
+              if (idx !== undefined) patchFile(idx, { progress: p });
+            },
+            onFileEnd: (i, r) => {
+              const idx = indexMap[i];
+              if (idx === undefined) return;
+              patchFile(idx, {
+                phase: r.status === "interrupted" ? "pending" : r.status,
+                outputSizeBytes: r.outputSizeBytes,
+                error: r.status === "failed" ? (r.error ?? "Encode failed") : null,
+                progress: null,
+              });
+            },
+          },
+        });
+        summaryRef.current = summary;
+        setState((s) => ({ ...s, phase: "done", activeFileIndex: -1 }));
+        return filesRef.current;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setState((s) => ({ ...s, phase: "ready", activeFileIndex: -1, error: message }));
+        throw err instanceof Error ? err : new Error(message);
+      } finally {
+        release?.();
+        store.close();
+        setResumeHint(null);
+        abortRef.current = null;
+        resolveRun();
+        runRef.current = null;
+      }
+    },
+    [state.rootDir, patchFile],
+  );
+
+  // -------------------------------------------------------------------------
+  // abort — signals the run and waits for ffmpeg + journal to settle
+  // -------------------------------------------------------------------------
+
+  const abort = useCallback(async (): Promise<void> => {
     abortRef.current?.abort();
-    abortRef.current = null;
+    const run = runRef.current;
+    if (run) await run;
   }, []);
 
-  return { state, startScan, applyProfile, startEncoding, abort, reset };
+  const lastSummary = useCallback(() => summaryRef.current, []);
+
+  return { state, startScan, applyProfile, startEncoding, abort, reset, lastSummary };
 }

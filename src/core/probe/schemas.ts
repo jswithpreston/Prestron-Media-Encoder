@@ -28,9 +28,9 @@ export const VideoStreamSchema = z.object({
   color_primaries: z.string().optional(),
   color_space: z.string().optional(),
   bit_rate: z.string().optional(),
-  tags: z.record(z.string()).optional(),
-  disposition: z.record(z.union([z.number(), z.string()])).optional(),
-  side_data_list: z.array(z.record(z.unknown())).optional(),
+  tags: z.record(z.string(), z.string()).optional(),
+  disposition: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
+  side_data_list: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 
 export const AudioStreamSchema = z.object({
@@ -42,8 +42,8 @@ export const AudioStreamSchema = z.object({
   channel_layout: z.string().optional(),
   sample_rate: z.string().optional(),
   bit_rate: z.string().optional(),
-  tags: z.record(z.string()).optional(),
-  disposition: z.record(z.union([z.number(), z.string()])).optional(),
+  tags: z.record(z.string(), z.string()).optional(),
+  disposition: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
 });
 
 export const SubtitleStreamSchema = z.object({
@@ -51,15 +51,15 @@ export const SubtitleStreamSchema = z.object({
   codec_type: z.literal("subtitle"),
   codec_name: z.string().optional(),
   codec_long_name: z.string().optional(),
-  tags: z.record(z.string()).optional(),
-  disposition: z.record(z.union([z.number(), z.string()])).optional(),
+  tags: z.record(z.string(), z.string()).optional(),
+  disposition: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
 });
 
 export const AttachmentStreamSchema = z.object({
   index: z.number(),
   codec_type: z.literal("attachment"),
   codec_name: z.string().optional(),
-  tags: z.record(z.string()).optional(),
+  tags: z.record(z.string(), z.string()).optional(),
 });
 
 // Catch-all for data streams, timecode, etc.
@@ -68,7 +68,7 @@ export const OtherStreamSchema = z
     index: z.number(),
     codec_type: z.string(),
   })
-  .passthrough();
+  .loose();
 
 export const StreamSchema = z.union([
   VideoStreamSchema,
@@ -85,9 +85,9 @@ export const ChapterSchema = z
     end: z.number().optional(),
     start_time: z.string().optional(),
     end_time: z.string().optional(),
-    tags: z.record(z.string()).optional(),
+    tags: z.record(z.string(), z.string()).optional(),
   })
-  .passthrough();
+  .loose();
 
 export const FormatSchema = z.object({
   filename: z.string().optional(),
@@ -96,7 +96,7 @@ export const FormatSchema = z.object({
   duration: z.string().optional(), // seconds as decimal string
   size: z.string().optional(), // bytes as decimal string
   bit_rate: z.string().optional(),
-  tags: z.record(z.string()).optional(),
+  tags: z.record(z.string(), z.string()).optional(),
 });
 
 export const FfprobeOutputSchema = z.object({

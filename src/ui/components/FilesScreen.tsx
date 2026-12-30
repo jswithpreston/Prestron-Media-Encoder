@@ -45,7 +45,10 @@ function formatBytes(bytes: number): string {
   return `${gb.toFixed(2)} GB`;
 }
 
-function getBadge(rec: RecommendationResult): { text: string; color: "green" | "gray" | "yellow" | "red" | "blue" } {
+function getBadge(rec: RecommendationResult): {
+  text: string;
+  color: "green" | "gray" | "yellow" | "red" | "blue";
+} {
   switch (rec.outcome) {
     case "ENCODE":
       return { text: "[ENCODE]", color: "green" };
@@ -85,7 +88,11 @@ export function FilesScreen({
         };
       }
       const rec = recommend(f.mediaInfo, undefined, { profileOverride: currentProfile });
-      const est: SizeEstimate = estimateSize(f.mediaInfo, rec, currentProfile);
+      const est: SizeEstimate = estimateSize(
+        f.mediaInfo,
+        rec,
+        currentProfile === "auto" ? undefined : currentProfile,
+      );
       return {
         rec,
         est,
@@ -165,12 +172,24 @@ export function FilesScreen({
 
       {/* Table Header */}
       <Box paddingX={1} marginBottom={0}>
-        <Text bold color="gray">{"#".padEnd(4)}</Text>
-        <Text bold color="gray">{fitDisplay("Filename", 28)} </Text>
-        <Text bold color="gray">{"Res/Codec".padEnd(16)}</Text>
-        <Text bold color="gray">{"bpp".padEnd(7)}</Text>
-        <Text bold color="gray">{"Rec".padEnd(9)}</Text>
-        <Text bold color="gray">Est. Savings</Text>
+        <Text bold color="gray">
+          {"#".padEnd(4)}
+        </Text>
+        <Text bold color="gray">
+          {fitDisplay("Filename", 28)}{" "}
+        </Text>
+        <Text bold color="gray">
+          {"Res/Codec".padEnd(16)}
+        </Text>
+        <Text bold color="gray">
+          {"bpp".padEnd(7)}
+        </Text>
+        <Text bold color="gray">
+          {"Rec".padEnd(9)}
+        </Text>
+        <Text bold color="gray">
+          Est. Savings
+        </Text>
       </Box>
 
       {/* Table Rows */}
@@ -190,16 +209,17 @@ export function FilesScreen({
           const resCodecStr = `${details.res.split("x")[1] ?? ""}p ${details.codec}`.padEnd(16);
           const bppStr = details.bpp > 0 ? details.bpp.toFixed(3).padEnd(7) : "—".padEnd(7);
 
-          const badge = details.rec ? getBadge(details.rec) : { text: "[---]   ", color: "gray" as const };
-          const savingsStr = details.est && details.est.likelySavingsBytes > 0
-            ? `est. ~${String(details.est.likelySavingsPercent)}% (${formatBytes(details.est.likelySavingsBytes)})`
-            : "—";
+          const badge = details.rec
+            ? getBadge(details.rec)
+            : { text: "[---]   ", color: "gray" as const };
+          const savingsStr =
+            details.est && details.est.likelySavingsBytes > 0
+              ? `est. ~${String(details.est.likelySavingsPercent)}% (${formatBytes(details.est.likelySavingsBytes)})`
+              : "—";
 
           return (
             <Box key={file.path} paddingX={1}>
-              <Text color={isCursor ? "cyan" : "gray"}>
-                {isCursor ? "▶" : " "}
-              </Text>
+              <Text color={isCursor ? "cyan" : "gray"}>{isCursor ? "▶" : " "}</Text>
               <Text bold={isCursor} color={isCursor ? "white" : "gray"}>
                 {numStr}
               </Text>
@@ -208,9 +228,7 @@ export function FilesScreen({
                   {nameStr}{" "}
                 </Text>
               ) : (
-                <Text>
-                  {nameStr}{" "}
-                </Text>
+                <Text>{nameStr} </Text>
               )}
               <Text color="blue">{resCodecStr}</Text>
               <Text color="magenta">{bppStr}</Text>
@@ -231,9 +249,7 @@ export function FilesScreen({
           <Text dimColor>
             Showing {String(windowStart + 1)}–{String(windowEnd)} of {String(files.length)} files
           </Text>
-          <Text dimColor>
-            Use PageUp/PageDown or mouse wheel to scroll
-          </Text>
+          <Text dimColor>Use PageUp/PageDown or mouse wheel to scroll</Text>
         </Box>
       )}
     </Box>

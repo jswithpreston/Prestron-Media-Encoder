@@ -12,7 +12,7 @@ export type { ScannedFile, ScanResult, DuplicateGroup, ScanOptions } from "./sca
 export type { ParsedEpisode } from "./scanner/episodeParser.js";
 
 // Probe
-export { probeFile, ProbeError } from "./probe/index.js";
+export { probeFile, ProbeError, isAudioOnly } from "./probe/index.js";
 export type {
   MediaInfo,
   VideoInfo,
@@ -26,10 +26,19 @@ export type {
 export { classify } from "./classifier/index.js";
 export type { ClassificationResult, MediaKind, ClassifierInput } from "./classifier/index.js";
 
+// Media kinds
+export { MEDIA_KINDS, isMediaKind } from "./media/kind.js";
+export type { MediaKind as MediaKindId, KindPreset } from "./media/kind.js";
+export { KIND_PRESETS, AUDIO_RECIPES, listKindPresets } from "./media/presets.js";
+export type { AudioRecipe } from "./media/presets.js";
+export { suggestKind } from "./media/suggest.js";
+export type { KindSuggestion, SuggestFileInfo } from "./media/suggest.js";
+export { AUDIO_EXTENSIONS } from "./media/extensions.js";
+
 // Policy & Profiles
 export { buildPlan } from "./policy/planBuilder.js";
 export { PROFILES, PRESETS } from "./policy/profiles.js";
-export type { EncodePlan } from "./policy/planBuilder.js";
+export type { EncodePlan, AudioPlan, PlanOptions } from "./policy/planBuilder.js";
 export type { Profile, ProfileName, Preset } from "./policy/profiles.js";
 
 // FFmpeg
@@ -48,7 +57,7 @@ export { recoverFolder } from "./jobs/recovery.js";
 export type { JournalStore, Batch, Job, JobState, BatchStatus } from "./jobs/journalStore.js";
 
 // Verification
-export { verifyOutput } from "./verify/index.js";
+export { verifyOutput, buildVerifyOptions } from "./verify/index.js";
 export type { VerifyResult, VerifyOptions } from "./verify/index.js";
 
 // Naming

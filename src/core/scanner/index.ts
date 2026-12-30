@@ -10,6 +10,8 @@
 import { readdir, stat } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
 import { parseEpisode, type ParsedEpisode } from "./episodeParser.js";
+import { AUDIO_EXTENSIONS } from "../media/extensions.js";
+import type { MediaKind } from "../media/kind.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,6 +25,8 @@ export interface ScannedFile {
   sizeBytes: number;
   mtimeMs: number;
   episode: ParsedEpisode | null;
+  /** "audio" for music files; absent for video. */
+  mediaClass?: "video" | "audio";
 }
 
 export interface ScanOptions {
@@ -33,6 +37,13 @@ export interface ScanOptions {
   /** Not yet used in M1 — reserved for glob filtering in M2. */
   includeGlobs?: string[];
   excludeGlobs?: string[];
+  /**
+   * Which files to collect: "video" (default), "audio" (mp3 flac m4a ogg opus wav ...) or "all".
+   * Audio files get no episode parsing.
+   */
+  mediaClass?: "video" | "audio" | "all";
+  /** Convenience: "music" scans audio files, any other kind scans video files. */
+  kind?: MediaKind;
 }
 
 export interface DuplicateGroup {
@@ -49,6 +60,23 @@ export interface ScanResult {
   ignoredCount: number;
   /** Number of symlinks encountered (and skipped). */
   symlinkCount: number;
+  /** Breakdown of what the scan skipped, so the UI can show it. */
+  skipped?: SkippedCounts | undefined;
+}
+
+export interface SkippedCounts {
+  /** Directories skipped by the ignore list (hidden, extras, samples, ...). */
+  ignoredDirs: number;
+  /** Names of the ignored directories (first 50, relative names). */
+  ignoredDirNames: string[];
+  /** macOS AppleDouble "._*" resource-fork files. */
+  appleDouble: number;
+  /** Symlinks (never followed). */
+  symlinks: number;
+  /** Directories that could not be read (permissions etc.). */
+  unreadableDirs: number;
+  /** Files whose extension is not a known video extension. */
+  nonVideoFiles: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,7 +84,25 @@ export interface ScanResult {
 // ---------------------------------------------------------------------------
 
 /** Accepted video file extensions (lower-case). */
-const VIDEO_EXTENSIONS = new Set([".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".webm", ".wmv"]);
+// ".ts" (MPEG transport stream) is kept for backward compatibility; TypeScript sources named
+// "*.ts" in a scanned media folder are rare, and the user selects the folder explicitly.
+const VIDEO_EXTENSIONS = new Set([
+  ".mkv",
+  ".mp4",
+  ".m4v",
+  ".avi",
+  ".mov",
+  ".ts",
+  ".webm",
+  ".wmv",
+  ".m2ts",
+  ".mpg",
+  ".mpeg",
+  ".flv",
+  ".vob",
+  ".ogm",
+  ".3gp",
+]);
 
 /**
  * Directory names that are always ignored (case-insensitive exact match).
@@ -74,7 +120,7 @@ const DEFAULT_IGNORE_DIRS = new Set([
   "interviews",
   "scenes",
   "shorts",
-  "specials", // genre folder — not the same as a Special episode
+  // NOTE: "specials" / "Season 00" are NOT ignored — they hold real (special) episodes.
 ]);
 
 // ---------------------------------------------------------------------------
@@ -90,6 +136,12 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
   const files: ScannedFile[] = [];
   let ignoredCount = 0;
   let symlinkCount = 0;
+  let appleDouble = 0;
+  let unreadableDirs = 0;
+  let nonVideoFiles = 0;
+  const ignoredDirNames: string[] = [];
+
+  const wanted = options?.mediaClass ?? (options?.kind === "music" ? "audio" : "video");
 
   const extraIgnore = new Set((options?.extraIgnoreDirs ?? []).map((d) => d.toLowerCase()));
 
@@ -98,7 +150,8 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
     try {
       entries = await readdir(currentDir, { withFileTypes: true });
     } catch {
-      // Permission error or missing dir — skip silently
+      // Permission error or missing dir — counted in skipped.unreadableDirs
+      unreadableDirs++;
       return;
     }
 
@@ -116,11 +169,13 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
         // Ignore hidden directories
         if (entry.name.startsWith(".")) {
           ignoredCount++;
+          if (ignoredDirNames.length < 50) ignoredDirNames.push(entry.name);
           continue;
         }
         // Ignore default and extra ignore dirs
         if (DEFAULT_IGNORE_DIRS.has(nameLower) || extraIgnore.has(nameLower)) {
           ignoredCount++;
+          if (ignoredDirNames.length < 50) ignoredDirNames.push(entry.name);
           continue;
         }
         await walk(fullPath);
@@ -129,8 +184,21 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
 
       if (!entry.isFile()) continue;
 
+      // macOS AppleDouble resource-fork files ("._Show.mkv") are not videos
+      if (entry.name.startsWith("._")) {
+        appleDouble++;
+        continue;
+      }
+
       const ext = extname(entry.name).toLowerCase();
-      if (!VIDEO_EXTENSIONS.has(ext)) continue;
+      const isVideoExt = VIDEO_EXTENSIONS.has(ext);
+      const isAudioExt = AUDIO_EXTENSIONS.has(ext);
+      const accept =
+        wanted === "all" ? isVideoExt || isAudioExt : wanted === "audio" ? isAudioExt : isVideoExt;
+      if (!accept) {
+        nonVideoFiles++;
+        continue;
+      }
 
       let fileStat;
       try {
@@ -141,7 +209,8 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
 
       const stem = basename(entry.name, ext);
       const parentDirName = basename(currentDir);
-      const episode = parseEpisode(stem, parentDirName);
+      const audio = !isVideoExt;
+      const episode = audio ? null : parseEpisode(stem, parentDirName);
 
       files.push({
         path: fullPath,
@@ -149,6 +218,7 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
         sizeBytes: fileStat.size,
         mtimeMs: fileStat.mtimeMs,
         episode,
+        ...(audio ? { mediaClass: "audio" as const } : {}),
       });
     }
   }
@@ -156,11 +226,24 @@ export async function scanDirectory(dir: string, options?: ScanOptions): Promise
   await walk(absDir);
 
   // Sort files by path for deterministic output
-  files.sort((a, b) => a.path.localeCompare(b.path));
+  files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
 
   const duplicates = findDuplicates(files);
 
-  return { files, duplicates, ignoredCount, symlinkCount };
+  return {
+    files,
+    duplicates,
+    ignoredCount,
+    symlinkCount,
+    skipped: {
+      ignoredDirs: ignoredCount,
+      ignoredDirNames,
+      appleDouble,
+      symlinks: symlinkCount,
+      unreadableDirs,
+      nonVideoFiles,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------

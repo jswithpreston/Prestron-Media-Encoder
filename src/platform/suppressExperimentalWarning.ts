@@ -48,7 +48,9 @@ export function suppressSqliteExperimentalWarning(): void {
   const emitter = process as unknown as NodeJS.EventEmitter;
 
   // Prevent multiple nested wrappings if called repeatedly
-  if ((emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed) {
+  if (
+    (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed
+  ) {
     return;
   }
 
@@ -70,6 +72,7 @@ export function suppressSqliteExperimentalWarning(): void {
     return originalEmit(event, ...args);
   }
 
-  (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed = true;
+  (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed =
+    true;
   emitter.emit = patchedEmit;
 }

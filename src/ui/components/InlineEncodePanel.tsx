@@ -31,9 +31,7 @@ export function InlineEncodePanel({
   onCancel,
   mouseEnabled = false,
 }: InlineEncodePanelProps): React.ReactElement {
-  const [selected, setSelected] = useState<Set<number>>(
-    () => new Set(files.map((_, i) => i)),
-  );
+  const [selected, setSelected] = useState<Set<number>>(() => new Set(files.map((_, i) => i)));
   const [cursor, setCursor] = useState(0);
   const [step, setStep] = useState<"checklist" | "confirm">("checklist");
 
@@ -145,9 +143,19 @@ export function InlineEncodePanel({
         </Text>
         <Box marginY={1}>
           <Text>
-            Encode <Text bold color="cyan">{selected.size}</Text> files using profile{" "}
-            <Text bold color="cyan">{profile}</Text>? [
-            <Text bold color="green">Y</Text>/n]:{" "}
+            Encode{" "}
+            <Text bold color="cyan">
+              {selected.size}
+            </Text>{" "}
+            files using profile{" "}
+            <Text bold color="cyan">
+              {profile}
+            </Text>
+            ? [
+            <Text bold color="green">
+              Y
+            </Text>
+            /n]:{" "}
           </Text>
         </Box>
         <Text dimColor>(Press Y or Enter to start, n or Esc to return to checklist)</Text>
@@ -167,14 +175,12 @@ export function InlineEncodePanel({
         <Text bold color="cyan">
           Select Files to Encode
         </Text>
-        <Text dimColor>
-          {" "}(Space: toggle, a: all, Enter: confirm, Esc: cancel)
-        </Text>
+        <Text dimColor> (Space: toggle, a: all, Enter: confirm, Esc: cancel)</Text>
       </Box>
 
       {moreAbove > 0 && (
         <Box>
-          <Text dimColor>  ↑ {moreAbove} more above</Text>
+          <Text dimColor> ↑ {moreAbove} more above</Text>
         </Box>
       )}
 
@@ -186,7 +192,9 @@ export function InlineEncodePanel({
         const planText = f.plan
           ? f.plan.videoAction === "copy"
             ? "copy (passthrough)"
-            : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
+            : f.plan.mediaClass === "audio" && f.plan.audio
+              ? `audio ${f.plan.audio.codec}${f.plan.audio.bitrateKbps ? ` ${String(f.plan.audio.bitrateKbps)}k` : ""}`
+              : `${f.plan.profile.codec} CRF ${String(f.plan.profile.crf)} preset ${f.plan.profile.preset}`
           : "auto-plan";
 
         return (
@@ -194,9 +202,7 @@ export function InlineEncodePanel({
             <Text bold color={isCursor ? "cyan" : "gray"}>
               {isCursor ? "▶ " : "  "}
             </Text>
-            <Text color={isSelected ? "green" : "gray"}>
-              {isSelected ? "[✔] " : "[ ] "}
-            </Text>
+            <Text color={isSelected ? "green" : "gray"}>{isSelected ? "[✔] " : "[ ] "}</Text>
             <Text bold={isCursor} {...(isCursor ? { color: "white" as const } : {})}>
               {name.padEnd(28).slice(0, 28)}{" "}
             </Text>
@@ -207,13 +213,17 @@ export function InlineEncodePanel({
 
       {moreBelow > 0 && (
         <Box>
-          <Text dimColor>  ↓ {moreBelow} more below</Text>
+          <Text dimColor> ↓ {moreBelow} more below</Text>
         </Box>
       )}
 
       <Box marginTop={1}>
         <Text dimColor>
-          Selected: <Text bold color="green">{selected.size}</Text> of {total} files
+          Selected:{" "}
+          <Text bold color="green">
+            {selected.size}
+          </Text>{" "}
+          of {total} files
         </Text>
       </Box>
     </Box>

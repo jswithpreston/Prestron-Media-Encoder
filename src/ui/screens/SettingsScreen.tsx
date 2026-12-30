@@ -94,7 +94,17 @@ function renderValue(key: SettingKey, settings: Settings): string {
 // Value cycling
 // ---------------------------------------------------------------------------
 
-export function cycleValue(key: SettingKey, settings: Settings, direction: 1 | -1): Settings {
+/**
+ * Cycle a setting. With `wrap` the CRF override passes through "auto" (null)
+ * at both ends (51 -> auto -> 0) so the user can always return to auto;
+ * without it the value clamps to 0..51 (arrow keys).
+ */
+export function cycleValue(
+  key: SettingKey,
+  settings: Settings,
+  direction: 1 | -1,
+  wrap = false,
+): Settings {
   const s = { ...settings };
   switch (key) {
     case "mouseEnabled":
@@ -111,6 +121,15 @@ export function cycleValue(key: SettingKey, settings: Settings, direction: 1 | -
       break;
     }
     case "crfOverride": {
+      if (wrap) {
+        if (s.crfOverride === null) {
+          s.crfOverride = direction === 1 ? 18 : 28;
+        } else {
+          const n = s.crfOverride + direction;
+          s.crfOverride = n < 0 || n > 51 ? null : n;
+        }
+        break;
+      }
       const current = s.crfOverride ?? 21;
       const next = Math.min(51, Math.max(0, current + direction));
       s.crfOverride = next;
@@ -160,7 +179,18 @@ export function SettingsScreen({
           return;
         }
         if ((input === " " || key.return) && currentRow) {
-          setLocal((s) => cycleValue(currentRow.key, s, 1));
+          setLocal((s) => cycleValue(currentRow.key, s, 1, true));
+          return;
+        }
+        if (input === "a" && currentRow) {
+          // Return the selected override to "auto".
+          setLocal((s) =>
+            currentRow.key === "crfOverride"
+              ? { ...s, crfOverride: null }
+              : currentRow.key === "presetOverride"
+                ? { ...s, presetOverride: "auto" }
+                : s,
+          );
           return;
         }
         if (key.rightArrow && currentRow) {
@@ -183,7 +213,7 @@ export function SettingsScreen({
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1}>
       <Text bold>Settings</Text>
-      <Text dimColor>↑/↓ move Space/→ cycle s save Esc cancel</Text>
+      <Text dimColor>↑/↓ move Space/→ cycle a auto s save Esc cancel</Text>
       <Box marginTop={1} flexDirection="column">
         {ROWS.map((row, i) => {
           const selected = i === cursor;

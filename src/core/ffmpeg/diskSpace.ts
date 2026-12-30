@@ -8,7 +8,8 @@
  * temporary growth before the .part file is verified and promoted).
  */
 
-import { statfs, mkdir } from "node:fs/promises";
+import { statfs, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -36,6 +37,21 @@ function formatBytes(bytes: number): string {
   return `${String(bytes)} B`;
 }
 
+/** Walk up from `p` until a path that exists is found. */
+export async function nearestExistingAncestor(p: string): Promise<string> {
+  let current = resolve(p);
+  for (;;) {
+    try {
+      await stat(current);
+      return current;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return current;
+      current = parent;
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -43,8 +59,8 @@ function formatBytes(bytes: number): string {
 /**
  * Check whether the output directory has enough free space to encode a file.
  *
- * Creates the output directory if it does not already exist (so statfs has
- * a real path to query).
+ * Never creates directories: statfs is queried on the nearest existing
+ * ancestor of `outputDir`.
  *
  * @param outputDir   The directory where the encoded .part file will be written.
  * @param sourceBytes The source file size in bytes.
@@ -52,15 +68,18 @@ function formatBytes(bytes: number): string {
 export async function checkDiskSpace(
   outputDir: string,
   sourceBytes: number,
+  /** Optional expected output size (e.g. from the estimate); defaults to sourceBytes. */
+  estimatedOutputBytes?: number,
 ): Promise<DiskSpaceResult> {
-  // Ensure the output directory exists before calling statfs on it
-  await mkdir(outputDir, { recursive: true });
-
-  const requiredBytes = Math.ceil(sourceBytes * 1.1);
+  const needBytes =
+    estimatedOutputBytes !== undefined && estimatedOutputBytes > 0
+      ? Math.min(sourceBytes, estimatedOutputBytes)
+      : sourceBytes;
+  const requiredBytes = Math.ceil(needBytes * 1.1);
 
   let freeBytes: number;
   try {
-    const fs = await statfs(outputDir);
+    const fs = await statfs(await nearestExistingAncestor(outputDir));
     // bavail = blocks available to unprivileged users; bsize = block size
     freeBytes = fs.bavail * fs.bsize;
   } catch (err) {

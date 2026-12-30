@@ -24,7 +24,8 @@ describe("suppressSqliteExperimentalWarning", () => {
       configurable: true,
       writable: true,
     });
-    delete (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed;
+    delete (emitter as unknown as { __sqlite_warning_suppressed?: boolean })
+      .__sqlite_warning_suppressed;
     emitter.emit = savedEmit;
   });
 
@@ -32,7 +33,8 @@ describe("suppressSqliteExperimentalWarning", () => {
     savedNodeVersion = process.versions.node;
     // eslint-disable-next-line @typescript-eslint/unbound-method
     savedEmit = emitter.emit;
-    delete (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed;
+    delete (emitter as unknown as { __sqlite_warning_suppressed?: boolean })
+      .__sqlite_warning_suppressed;
   }
 
   function setNodeVersion(v: string) {

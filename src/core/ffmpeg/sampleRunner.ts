@@ -34,6 +34,8 @@ export interface SampleEncodeOptions {
   startOffsetSecs?: number;
   ffmpegPath?: string;
   ffprobePath?: string;
+  /** Abort to kill the sample ffmpeg process (SIGTERM, then SIGKILL after 2s). */
+  signal?: AbortSignal;
 }
 
 export interface SampleEncodeResult {
@@ -58,9 +60,22 @@ export async function runSampleEncode(
   options?: SampleEncodeOptions,
 ): Promise<SampleEncodeResult> {
   const sampleDuration = options?.sampleDurationSecs ?? 20;
-  const startOffset = options?.startOffsetSecs ?? Math.max(0, Math.min(mediaInfo.durationSecs * 0.2, mediaInfo.durationSecs - sampleDuration - 5));
+  const startOffset =
+    options?.startOffsetSecs ??
+    Math.max(
+      0,
+      Math.min(mediaInfo.durationSecs * 0.2, mediaInfo.durationSecs - sampleDuration - 5),
+    );
   const ffmpeg = options?.ffmpegPath ?? "ffmpeg";
   const ffprobe = options?.ffprobePath ?? "ffprobe";
+
+  if (plan.mediaClass === "audio") {
+    throw new Error("Sample encode is not supported for audio-only plans");
+  }
+
+  if (options?.signal?.aborted) {
+    throw new Error("Sample encode aborted");
+  }
 
   const tempOutputFile = join(tmpdir(), `prestron-sample-${randomUUID()}.mkv`);
 
@@ -101,7 +116,10 @@ export async function runSampleEncode(
 
   const startTime = Date.now();
   try {
-    await execa(ffmpeg, args, { timeout: 120_000 });
+    await execa(ffmpeg, args, {
+      timeout: 120_000,
+      ...(options?.signal ? { cancelSignal: options.signal, forceKillAfterDelay: 2000 } : {}),
+    });
     const encodeTimeMs = Date.now() - startTime;
 
     // Check output file size
@@ -115,10 +133,16 @@ export async function runSampleEncode(
     // Calculate source sample estimated video bytes
     const sourceVideoBitrateBps = (mediaInfo.video.bitrateKbps * 1000) / 8;
     const sourceSampleVideoBytes = Math.max(1, sourceVideoBitrateBps * sampleDuration);
-    const sourceSampleTotalBytes = sourceSampleVideoBytes + ((mediaInfo.nonVideoSizeBytes / mediaInfo.durationSecs) * sampleDuration);
+    const sourceSampleTotalBytes =
+      sourceSampleVideoBytes +
+      (mediaInfo.nonVideoSizeBytes / mediaInfo.durationSecs) * sampleDuration;
 
-    const measuredCompressionRatio = Number((outputSampleBytes / sourceSampleTotalBytes).toFixed(3));
-    const measuredVideoCompressionRatio = Number((sampleVideoBytes / sourceSampleVideoBytes).toFixed(3));
+    const measuredCompressionRatio = Number(
+      (outputSampleBytes / sourceSampleTotalBytes).toFixed(3),
+    );
+    const measuredVideoCompressionRatio = Number(
+      (sampleVideoBytes / sourceSampleVideoBytes).toFixed(3),
+    );
 
     // Record into journal history
     const historyRecord: EncodeHistoryRecord = {
@@ -147,7 +171,7 @@ export async function runSampleEncode(
       outputSampleBytes,
       measuredCompressionRatio,
       measuredVideoCompressionRatio,
-      encodeSpeed: `${((sampleDuration / (encodeTimeMs / 1000))).toFixed(2)}x`,
+      encodeSpeed: `${(sampleDuration / (encodeTimeMs / 1000)).toFixed(2)}x`,
       encodeTimeMs,
     };
   } finally {

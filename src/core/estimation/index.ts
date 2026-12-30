@@ -50,6 +50,10 @@ export function estimateSize(
     };
   }
 
+  if (mediaInfo.mediaClass === "audio") {
+    return estimateAudioSize(mediaInfo, undefined);
+  }
+
   // Isolate non-video bytes (audio, subtitles, attachments, container overhead)
   const nonVideoSizeBytes = Math.min(sizeBytes, Math.max(0, mediaInfo.nonVideoSizeBytes));
   const inputVideoBytes = Math.max(0, sizeBytes - nonVideoSizeBytes);
@@ -103,7 +107,8 @@ export function estimateSize(
   const maxSavingsBytes = Math.max(0, sizeBytes - estMinBytes);
 
   const minSavingsPercent = sizeBytes > 0 ? Math.round((minSavingsBytes / sizeBytes) * 100) : 0;
-  const likelySavingsPercent = sizeBytes > 0 ? Math.round((likelySavingsBytes / sizeBytes) * 100) : 0;
+  const likelySavingsPercent =
+    sizeBytes > 0 ? Math.round((likelySavingsBytes / sizeBytes) * 100) : 0;
   const maxSavingsPercent = sizeBytes > 0 ? Math.round((maxSavingsBytes / sizeBytes) * 100) : 0;
 
   return {
@@ -121,6 +126,51 @@ export function estimateSize(
     disclaimer: isCalibrated
       ? "est. calibrated from local encode history"
       : "est. range based on codec & density heuristics",
+  };
+}
+
+/**
+ * Estimate the output of an audio-only encode. Lossy targets are sized from the target
+ * bitrate (VBR +-15%); FLAC is estimated at 50-70% of a lossless source.
+ */
+export function estimateAudioSize(
+  mediaInfo: MediaInfo,
+  recipe: { codec: string; bitrateKbps?: number | undefined } | undefined,
+): SizeEstimate {
+  const sizeBytes = mediaInfo.sizeBytes;
+  const dur = mediaInfo.durationSecs;
+  const target = recipe ?? { codec: "libopus", bitrateKbps: 160 };
+  const overhead = Math.round(sizeBytes * 0.02);
+  let min: number;
+  let likely: number;
+  let max: number;
+  if (target.codec === "flac") {
+    min = Math.round(sizeBytes * 0.5);
+    likely = Math.round(sizeBytes * 0.6);
+    max = Math.round(sizeBytes * 0.7);
+  } else {
+    const bytes = ((target.bitrateKbps ?? 160) * 1000 * dur) / 8;
+    min = Math.round(bytes * 0.85);
+    likely = Math.round(bytes);
+    max = Math.round(bytes * 1.15);
+  }
+  const clamp = (v: number): number => Math.max(0, v) + overhead;
+  const [eMin, eLikely, eMax] = [clamp(min), clamp(likely), clamp(max)];
+  const pct = (b: number): number =>
+    sizeBytes > 0 ? Math.round((Math.max(0, sizeBytes - b) / sizeBytes) * 100) : 0;
+  return {
+    minBytes: eMin,
+    likelyBytes: eLikely,
+    maxBytes: eMax,
+    minSavingsBytes: Math.max(0, sizeBytes - eMax),
+    likelySavingsBytes: Math.max(0, sizeBytes - eLikely),
+    maxSavingsBytes: Math.max(0, sizeBytes - eMin),
+    minSavingsPercent: pct(eMax),
+    likelySavingsPercent: pct(eLikely),
+    maxSavingsPercent: pct(eMin),
+    confidence: "heuristic",
+    isCalibrated: false,
+    disclaimer: "est. range based on target audio bitrate",
   };
 }
 

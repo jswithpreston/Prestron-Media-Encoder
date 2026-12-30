@@ -16,6 +16,7 @@ export type SlashCommand =
   | "info"
   | "calibrate"
   | "scan"
+  | "kind"
   | "profile"
   | "resume"
   | "verify"
@@ -36,8 +37,12 @@ export const ALL_COMMANDS: CommandDef[] = [
   { name: "analyze", description: "Show plan and reasons per file" },
   { name: "files", description: "Browse all files with estimates & recommendations" },
   { name: "info", description: "Deep inspection of streams, reasons & settings" },
-  { name: "calibrate", description: "Run quick 20s sample encode to measure real compression ratio" },
+  {
+    name: "calibrate",
+    description: "Run quick 20s sample encode to measure real compression ratio",
+  },
   { name: "scan", description: "Rescan the current folder or a specified path" },
+  { name: "kind", description: "Pick media kind (anime, series, movie, music, music video)" },
   { name: "profile", description: "Choose encoding profile" },
   { name: "resume", description: "Continue an interrupted batch" },
   { name: "verify", description: "Re-verify files in Prestron-Encoded" },
@@ -151,7 +156,13 @@ export function SlashPalette({
   useMouse(handleMouse, !mouseEnabled);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+      marginBottom={1}
+    >
       <Text bold color="cyan">
         Command Menu (↑/↓ to navigate, Tab to autocomplete, Enter to choose, Esc to cancel)
       </Text>

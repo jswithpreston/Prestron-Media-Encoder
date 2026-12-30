@@ -12,7 +12,10 @@ in the event of a sudden crash, terminal closure, SIGINT/SIGTERM, or complete sy
 
 ## Startup Recovery Lifecycle
 
-Every time `prestron` or `pme` starts up on a directory, the recovery module executes before any work begins:
+When a run starts on a directory, the recovery module runs before encoding begins. The exact
+steps are in `src/core/jobs/recovery.ts` and are being hardened (for example, how orphaned
+ffmpeg processes are identified), so treat the outline below as the intent rather than a
+guarantee:
 
 ```
   ┌────────────────────────────────────────────────────────┐
@@ -47,12 +50,14 @@ Every time `prestron` or `pme` starts up on a directory, the recovery module exe
 
 ## Resuming Interrupted Batches
 
-If an encode was stopped or aborted, resume it at any time with:
+If an encode was stopped or aborted, re-queue it at any time with:
 
 ```bash
 prestron resume /path/to/directory
 ```
 
-Or simply run `prestron /path/to/directory` in interactive mode — the startup screen will detect
-the unfinished batch and offer to resume pending files immediately.
-Already completed outputs are skipped unless `--overwrite` is specified.
+`resume` reads the options stored with the latest batch for that folder (explicit flags
+override them), re-queues interrupted or failed files and skips ones already done. An
+interrupted file is re-encoded from the beginning; there is no mid-file resume. Use
+`prestron resume --dry-run` to see what would be re-queued without changing anything, and
+`prestron status` for the journal state.

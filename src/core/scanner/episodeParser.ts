@@ -57,8 +57,46 @@ function detectSpecial(text: string): boolean {
   return /\b(OVA|OAD|ONA|Special|Specials|NCED|NCOP|SP\b|\bExtra)/i.test(text);
 }
 
+/** Common video resolutions that look like "NxNN" but are not episode markers. */
+const KNOWN_RESOLUTIONS = new Set([
+  "640x360",
+  "640x480",
+  "720x480",
+  "720x576",
+  "854x480",
+  "960x540",
+  "1024x576",
+  "1280x720",
+  "1280x544",
+  "1920x800",
+  "1920x1080",
+  "2560x1440",
+  "3840x1600",
+  "3840x2160",
+  "4096x2160",
+  "7680x4320",
+]);
+
+/** True when the text contains a known resolution token such as "1920x1080". */
+export function hasResolutionToken(text: string): boolean {
+  const re = /(?<![\w])(\d{3,4})x(\d{3,4})(?![\w])/gi;
+  for (const m of text.matchAll(re)) {
+    if (KNOWN_RESOLUTIONS.has(`${m[1] ?? ""}x${m[2] ?? ""}`)) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the text contains a genuine "1x05" style episode marker
+ * (word-bounded, 1-2 digit season, 2-3 digit episode, not a resolution).
+ */
+export function hasNxNN(text: string): boolean {
+  return !hasResolutionToken(text) && /(?<![\w])\d{1,2}x\d{2,3}(?![\w])/i.test(text);
+}
+
 /** Try to extract a season number from a parent directory name like "Season 1", "S01". */
 function seasonFromDir(dirName: string): number | null {
+  if (/^specials?$/i.test(dirName.trim())) return 0;
   const m1 = /^(?:Season|Series)\s*(\d{1,2})$/i.exec(dirName.trim());
   if (m1?.[1]) return parseInt(m1[1], 10);
   const m2 = /^S(\d{1,2})$/i.exec(dirName.trim());
@@ -94,7 +132,8 @@ function matchSxxExx(stem: string): EpMatch | null {
 
 /** NxNN pattern — "Show Name - 1x05 - Title" */
 function matchNxNN(stem: string): EpMatch | null {
-  const re = /^(.*?)\s*-?\s*(\d{1,2})x(\d{1,4})\s*(?:-\s*(.+))?$/i;
+  if (hasResolutionToken(stem)) return null;
+  const re = /^(.*?)\s*-?\s*(?<![\w])(\d{1,2})x(\d{2,3})(?![\w])\s*(?:-\s*(.+))?$/i;
   const m = re.exec(stem);
   if (!m?.[1] || !m[2] || !m[3]) return null;
   const rawTitle = m[4] ? normalizeShowName(m[4].replace(/\[.*?\]/g, "").trim()) : undefined;

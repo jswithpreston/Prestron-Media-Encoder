@@ -49,6 +49,7 @@ export default defineConfig({
   // Target node22 to ensure node:sqlite is treated as a stable built-in.
   target: "node22",
   outDir: "dist",
+  // Maps are built for local debugging but excluded from the npm tarball (package.json "files").
   sourcemap: true,
   clean: true,
   splitting: false,

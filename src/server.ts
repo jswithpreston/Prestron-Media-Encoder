@@ -10,7 +10,7 @@ import { scanDirectory } from "./core/scanner/index.js";
 import { PROFILES } from "./core/policy/profiles.js";
 
 const PORT = 3000;
-const HOST = "0.0.0.0";
+const HOST = process.env["HOST"] ?? "127.0.0.1";
 const ROOT_DIR = process.cwd();
 
 const HTML = `<!DOCTYPE html>
@@ -360,13 +360,15 @@ const server = createServer((req, res) => {
 
     if (url.pathname === "/api/status") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        ok: true,
-        name: "Prestron Media Encoder",
-        version: "0.1.0-alpha.5",
-        rootDir: ROOT_DIR,
-        profiles: Object.keys(PROFILES),
-      }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          name: "Prestron Media Encoder",
+          version: "0.1.0-alpha.5",
+          rootDir: ROOT_DIR,
+          profiles: Object.keys(PROFILES),
+        }),
+      );
       return;
     }
 

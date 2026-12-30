@@ -6,17 +6,17 @@ Thank you for your interest in contributing!
 
 ### Prerequisites
 
-- Node.js ≥ 20 (use `.nvmrc`: `nvm use`)
+- Node.js ≥ 22.13 (`.nvmrc` pins 22: run `nvm use`). `node:sqlite` needs 22.5+ and is flag-free from about 22.13.
 - FFmpeg ≥ 4.4 with libx265 (`sudo apt install ffmpeg`)
 - Git
 
 ### Setup
 
 ```bash
-git clone https://github.com/Prestoncash/Prestron-Media-Encoder.git
+git clone https://github.com/jswithpreston/Prestron-Media-Encoder.git
 cd Prestron-Media-Encoder
 nvm use
-npm install
+npm ci   # npm is the package manager; package-lock.json is the lockfile
 npm run build
 npm test
 ```
@@ -26,12 +26,17 @@ npm test
 1. Create a branch from `main`: `git checkout -b feat/your-feature`
 2. Make your changes in small, focused commits.
 3. Run checks before pushing:
+
    ```bash
    npm run typecheck
    npm run lint
    npm run format:check
-   npm test
+   npm run test:coverage
    ```
+
+   Integration tests (`npm run test:integration`) need FFmpeg; end-to-end terminal tests
+   (`npm run test:e2e`) build `dist/` and need the optional `node-pty` dev dependency.
+
 4. Open a pull request against `main`.
 
 ## Commit messages
@@ -61,8 +66,12 @@ Include a one-line justification in your commit message or PR description. Keep 
 
 ## Milestones
 
-The project is built milestone by milestone (M0–M5). See `.kiro/specs/prestron/tasks.md` for
-the full task list. Do not start a new milestone before the current one's acceptance criteria pass.
+The project is built milestone by milestone. See [docs/roadmap.md](docs/roadmap.md) for what is
+planned.
+
+## Changesets
+
+User-visible changes should include a changeset: `npm run changeset`.
 
 ## Security
 

@@ -7,7 +7,7 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 - Pop!_OS 22.04 LTS (or Ubuntu 22.04+)
 - GNOME Terminal, COSMIC Terminal, or Alacritty
 - tmux (optional, for mouse passthrough tests)
-- Node ≥ 22, FFmpeg 6.1.1 with libx265
+- Node ≥ 22.13, FFmpeg 4.4 or newer with libx265 (examples below show 6.1.1)
 - A folder with a few small MKV/MP4 test files (under 30 seconds each)
 
 ## 1. Interactive UI startup
@@ -30,7 +30,7 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 
 1. Press `Enter` on the startup screen to open the guided flow.
 2. Verify file checklist appears with all detected media files.
-3. Verify profile options are shown (e.g., "High quality", "Fast", "Compatibility").
+3. Verify the detected profile (movie / series / anime / conservative) and its reasons are shown, and that you can override it. See `docs/profiles.md`.
 4. Select files and a profile, then confirm.
 5. Verify encoding screen appears with progress bar and ETA.
 6. Verify encoding completes and results screen shows savings.
@@ -74,7 +74,7 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 1. `./dist/bin/prestron.js --version` — prints version, exits 0.
 2. `./dist/bin/prestron.js scan <test-dir>` — lists detected files, exits 0.
 3. `./dist/bin/prestron.js encode --yes <test-dir>` — encodes without interactive prompts.
-4. `./dist/bin/prestron.js report <test-dir>` — prints savings report (JSON by default or with `--format text`).
+4. `./dist/bin/prestron.js report <test-dir>` — prints savings report (text by default; use `--format json` or `--format csv`).
 5. `./dist/bin/prestron.js profiles` — lists available encode profiles.
 
 **Expected:** Each command completes with appropriate output and exit code 0.
@@ -86,7 +86,7 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 1. Start an encode on a directory with multiple files.
 2. While encoding, kill the process (`kill -9 <pid>` or close terminal).
 3. Re-run `./dist/bin/prestron.js <test-dir>`.
-4. Verify the startup screen offers to resume pending files.
+4. Verify unfinished files are reported and can be re-queued (`prestron resume <test-dir>`).
 5. Verify no `.part` files remain in `Prestron-Encoded/` from the killed run.
 6. Verify completed outputs from before the crash are not re-encoded.
 
@@ -153,3 +153,10 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 - **Terminal garbled after quit:** Run `reset` — this indicates `restoreTerminal()` did not run (see issue with `process.exit()` bypassing cleanup).
 - **Mouse events not detected:** Ensure terminal is not inside tmux without `set -g mouse on`; try `--no-mouse` to confirm keyboard path works.
 - **FFmpeg not found:** Ensure `ffmpeg` is in PATH or set `PRESTRON_FFMPEG` env var.
+
+## Strict test environment flags
+
+- `PRESTRON_REQUIRE_FFMPEG=1`: the integration suite fails instead of skipping when ffmpeg with
+  libx265 is unavailable (use in CI).
+- `PRESTRON_REQUIRE_PTY=1`: the pty e2e suite fails instead of skipping when node-pty cannot be
+  loaded.

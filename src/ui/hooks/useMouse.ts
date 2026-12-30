@@ -2,10 +2,10 @@
  * useMouse — SGR 1006 mouse reporting hook for Ink.
  *
  * Ink has no built-in mouse support. This hook:
- *   1. Enables terminal mouse reporting on mount (? 1000 + 1002 + SGR 1006).
+ *   1. Does NOT toggle terminal mouse mode: App is the single owner of that
+ *      (enableMouse/disableMouse), so several hook instances cannot race.
  *   2. Parses raw stdin bytes for SGR mouse events.
  *   3. Calls the provided callback with each MouseEvent.
- *   4. Disables mouse reporting on unmount (or when disabled is true).
  *
  * SGR 1006 format:  \x1b [ < Pb ; Px ; Py M/m
  *   Pb = button code  (0=L, 1=M, 2=R, 32=motion, 64=wheel-up, 65=wheel-down)
@@ -21,7 +21,6 @@
  */
 
 import { useEffect } from "react";
-import { enableMouse, disableMouse } from "../../platform/terminal.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -99,7 +98,7 @@ function extractMouseEvents(chunk: string): MouseEvent[] {
 // ---------------------------------------------------------------------------
 
 /**
- * React hook that enables SGR 1006 mouse reporting and calls `onMouse` for
+ * React hook that listens for SGR 1006 mouse reports and calls `onMouse` for
  * each terminal mouse event.
  *
  * @param onMouse  - callback invoked for every parsed MouseEvent
@@ -108,18 +107,6 @@ function extractMouseEvents(chunk: string): MouseEvent[] {
 export function useMouse(onMouse: (evt: MouseEvent) => void, disabled = false): void {
   useEffect(() => {
     if (disabled) {
-      return;
-    }
-
-    // stdin must be in raw mode for mouse events to come through as bytes.
-    // Ink sets raw mode itself, so we can rely on it being set.
-    // We just need to enable mouse tracking and parse stdin.
-    // If the terminal doesn't support mouse reporting, degrade gracefully
-    // to keyboard-only input rather than crashing.
-    try {
-      enableMouse();
-    } catch {
-      // Mouse not supported — keyboard-only fallback
       return;
     }
 
@@ -135,7 +122,6 @@ export function useMouse(onMouse: (evt: MouseEvent) => void, disabled = false): 
 
     return () => {
       process.stdin.off("data", handler);
-      disableMouse();
     };
   }, [disabled, onMouse]);
 }

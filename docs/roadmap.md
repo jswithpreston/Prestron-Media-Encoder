@@ -7,11 +7,11 @@ for future releases. Each item has a clean extension point in the existing code.
 
 ### Quality and encoding
 
-- **Sample encodes and VMAF scoring** — encode a short representative sample, score it with
-  VMAF, and use that to suggest an optimal CRF per file. Extension point: `src/core/policy/planBuilder.ts`.
-
-- **Automatic CRF calibration** — automatically find the lowest CRF that meets a target VMAF
-  score. Extension point: same as above.
+- **Sample encodes** — _done_: `src/core/ffmpeg/sampleRunner.ts` encodes short samples used by
+  the estimation code.
+- **Automatic CRF calibration** — _partly done_: `src/core/estimation/calibration.ts` exists.
+- **VMAF scoring** — still open: score samples with VMAF and pick the lowest CRF that meets a
+  target score. Extension points: `src/core/estimation/` and `src/core/policy/planBuilder.ts`.
 
 - **Hardware encoders** — NVENC (NVIDIA), VAAPI (Intel/AMD on Linux), QSV (Intel Quick Sync).
   Extension point: `src/core/ffmpeg/capabilities.ts` (hardware capability detection) and
@@ -32,7 +32,7 @@ for future releases. Each item has a clean extension point in the existing code.
 ### Resume and recovery
 
 - **Mid-file resume** — resume an interrupted encode from the point of interruption using
-  `-ss` / `-t` segment splitting. Extension point: `src/core/jobs/batchRunner.ts`.
+  `-ss` / `-t` segment splitting. Extension points: `src/cli/batchRunner.ts` and `src/core/ffmpeg/runner.ts`.
 
 ### Media management
 

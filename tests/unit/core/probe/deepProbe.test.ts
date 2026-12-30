@@ -19,7 +19,10 @@ function fixtureRunner(fixtureName: string): ProcessRunner {
 
 describe("deep probe metrics and fixtures", () => {
   it("h264-1080p-high: extracts bpp, level, dar/sar, field_order, tags", async () => {
-    const info = await probeFile("/fake/h264-1080p-high.mp4", fixtureRunner("h264-1080p-high.json"));
+    const info = await probeFile(
+      "/fake/h264-1080p-high.mp4",
+      fixtureRunner("h264-1080p-high.json"),
+    );
     expect(info.video.codec).toBe("h264");
     expect(info.video.profile).toBe("High");
     expect(info.video.level).toBe(41);
@@ -92,7 +95,10 @@ describe("deep probe metrics and fixtures", () => {
   });
 
   it("multi-audio-subs-chapters: parses all tracks, subs, attachments, and chapters", async () => {
-    const info = await probeFile("/fake/multi.mkv", fixtureRunner("multi-audio-subs-chapters.json"));
+    const info = await probeFile(
+      "/fake/multi.mkv",
+      fixtureRunner("multi-audio-subs-chapters.json"),
+    );
     expect(info.audio).toHaveLength(2);
     expect(info.subtitles).toHaveLength(2);
     expect(info.subtitles[0]?.formatType).toBe("text");

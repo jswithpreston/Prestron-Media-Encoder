@@ -11,6 +11,7 @@
 
 import { execa } from "execa";
 import { unlink, stat } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 import { ProgressParser, type EncodeProgress } from "./progressParser.js";
 
 // ---------------------------------------------------------------------------
@@ -29,6 +30,8 @@ export interface EncodeRunOptions {
   /** Called synchronously right after the ffmpeg child is spawned, with its PID.
    * Allows the caller to record the PID for orphan-process cleanup on kill -9. */
   onChildStart?: ((pid: number) => void) | undefined;
+  /** Milliseconds between SIGTERM and SIGKILL on abort. Default: 5000. */
+  killGraceMs?: number | undefined;
 }
 
 export interface EncodeResult {
@@ -39,8 +42,25 @@ export interface EncodeResult {
   outputSizeBytes: number;
   /** PID of the ffmpeg child process (for orphan cleanup on kill -9). */
   ffmpegPid: number;
-  /** Last stderr lines (for error reporting). */
+  /** The real ffmpeg error lines (or the stderr tail when no error line is recognisable). */
   error?: string | undefined;
+  /** True when the encode was cancelled via the abort signal. */
+  aborted?: boolean | undefined;
+}
+
+const STDERR_TAIL_BYTES = 8192;
+const ERROR_LINE_RE =
+  /error|invalid|fail|unable|cannot|can't|could not|no such|not found|unsupported|unknown|already exists|permission|denied|no space|conversion|not supported|does not|incorrect/i;
+
+/** Pick the lines of an ffmpeg stderr tail that look like real errors. */
+export function extractErrorLines(stderrTail: string, maxLines = 8): string {
+  const lines = stderrTail
+    .split(/\r?\n|\r/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const errs = lines.filter((l) => ERROR_LINE_RE.test(l));
+  const chosen = errs.length > 0 ? errs : lines;
+  return chosen.slice(-maxLines).join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -54,6 +74,10 @@ export interface EncodeResult {
  *               the .part file path. The runner inserts `-progress pipe:1`
  *               just before the last argument.
  * @param opts   Optional progress callback, abort signal, and binary override.
+ * @returns A promise that resolves only after the ffmpeg child has exited (and,
+ *          on abort/failure, the .part file has been removed). Aborting the
+ *          signal and awaiting this promise is therefore a complete
+ *          "abort and wait" — no separate helper is needed.
  */
 export async function runEncode(args: string[], opts?: EncodeRunOptions): Promise<EncodeResult> {
   const ffmpegBinary = opts?.ffmpegBinary ?? "ffmpeg";
@@ -66,12 +90,26 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
   const parser = new ProgressParser(sourceDurationSecs);
   const startMs = Date.now();
 
+  // Never start an encode that was already cancelled.
+  if (opts?.signal?.aborted) {
+    return {
+      ok: false,
+      exitCode: 130,
+      durationMs: 0,
+      outputSizeBytes: 0,
+      ffmpegPid: 0,
+      aborted: true,
+      error: "Encode aborted before start",
+    };
+  }
+
   // execa with reject:false so we handle the exit code ourselves.
-  // stdout is piped for progress; stderr is piped for error capture.
+  // Output is consumed through the stream handlers below; execa does not buffer it.
   const child = execa(ffmpegBinary, finalArgs, {
     reject: false,
     stdout: "pipe",
     stderr: "pipe",
+    buffer: false,
   });
 
   // Report the child PID synchronously so the caller can record it for
@@ -80,25 +118,33 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
     opts.onChildStart(child.pid ?? 0);
   }
 
-  // Wire up abort signal → SIGTERM → SIGKILL
+  // Wire up abort signal → SIGTERM → SIGKILL (timer cleared when the child exits)
+  let killTimer: NodeJS.Timeout | undefined;
+  let exited = false;
   const abortHandler = () => {
-    void (async () => {
+    if (exited) return;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Process may already be gone — ignore
+    }
+    killTimer = setTimeout(() => {
+      if (exited) return;
       try {
-        child.kill("SIGTERM");
-        await new Promise<void>((res) => setTimeout(res, 5_000));
         child.kill("SIGKILL");
       } catch {
-        // Process may already be gone — ignore
+        // ignore
       }
-    })();
+    }, opts?.killGraceMs ?? 5_000);
   };
   if (opts?.signal) {
     opts.signal.addEventListener("abort", abortHandler, { once: true });
   }
 
   // Stream stdout → progress parser
+  const outDecoder = new StringDecoder("utf8");
   child.stdout.on("data", (chunk: Buffer) => {
-    const frames = parser.feed(chunk.toString("utf8"));
+    const frames = parser.feed(outDecoder.write(chunk));
     if (opts?.onProgress) {
       for (const frame of frames) {
         opts.onProgress(frame);
@@ -106,15 +152,11 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
     }
   });
 
-  // Collect stderr for error reporting (keep last 4 KB)
-  const stderrChunks: string[] = [];
+  // Collect the last ~8 KB of stderr for error reporting
+  const errDecoder = new StringDecoder("utf8");
+  let stderrTail = "";
   child.stderr.on("data", (chunk: Buffer) => {
-    stderrChunks.push(chunk.toString("utf8"));
-    // Keep total stderr bounded at ~4 KB
-    const total = stderrChunks.reduce((n, s) => n + s.length, 0);
-    while (stderrChunks.length > 1 && total > 4096) {
-      stderrChunks.shift();
-    }
+    stderrTail = (stderrTail + errDecoder.write(chunk)).slice(-STDERR_TAIL_BYTES);
   });
 
   let result: Awaited<typeof child>;
@@ -122,16 +164,20 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
   try {
     result = await child;
   } finally {
+    exited = true;
+    if (killTimer) clearTimeout(killTimer);
     if (opts?.signal) {
       opts.signal.removeEventListener("abort", abortHandler);
     }
   }
 
   const durationMs = Date.now() - startMs;
-  const exitCode = result.exitCode ?? 1;
+  // ffmpeg >= 7 exits 0 after "File ... already exists. Exiting." under -n; that is a failure.
+  const refusedOverwrite = /already exists\.\s*Exiting/i.test(stderrTail);
+  const exitCode = refusedOverwrite && (result.exitCode ?? 1) === 0 ? 1 : (result.exitCode ?? 1);
   const wasAborted = opts?.signal?.aborted ?? false;
 
-  // Clean up .part file on abort or non-zero exit
+  // Clean up .part file on abort or non-zero exit (only reached after the child has exited)
   if (wasAborted || exitCode !== 0) {
     try {
       await unlink(partFilePath);
@@ -150,7 +196,7 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
   }
 
   const errorText =
-    stderrChunks.join("").trim() ||
+    extractErrorLines(stderrTail) ||
     (result.failed ? (result.shortMessage ?? "Process failed") : "");
 
   return {
@@ -159,6 +205,7 @@ export async function runEncode(args: string[], opts?: EncodeRunOptions): Promis
     durationMs,
     outputSizeBytes,
     ffmpegPid,
-    ...(errorText ? { error: errorText } : {}),
+    ...(wasAborted ? { aborted: true } : {}),
+    ...(errorText && (exitCode !== 0 || wasAborted) ? { error: errorText } : {}),
   };
 }

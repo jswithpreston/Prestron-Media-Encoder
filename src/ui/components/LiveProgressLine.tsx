@@ -56,7 +56,13 @@ export function LiveProgressLine({
   }
 
   return (
-    <Box flexDirection="column" borderStyle="single" borderColor="green" paddingX={1} marginBottom={1}>
+    <Box
+      flexDirection="column"
+      borderStyle="single"
+      borderColor="green"
+      paddingX={1}
+      marginBottom={1}
+    >
       <Box>
         <Text bold color="green">
           Encoding [{currentIndex + 1}/{totalFiles}]:{" "}

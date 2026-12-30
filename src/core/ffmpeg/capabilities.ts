@@ -38,11 +38,20 @@ export interface FfmpegCapabilities {
   fpsModeValue: "passthrough";
 }
 
+/** Optional per-call options for ProcessRunner.run (implementations may ignore them). */
+export interface ProcessRunOptions {
+  /** Kill the process and reject after this many milliseconds. */
+  timeoutMs?: number | undefined;
+  /** Abort the process when the signal fires. */
+  signal?: AbortSignal | undefined;
+}
+
 /** Thin interface for running a process — injectable for tests */
 export interface ProcessRunner {
   run(
     binary: string,
     args: string[],
+    options?: ProcessRunOptions,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
 }
 
@@ -67,6 +76,12 @@ export function parseVersion(versionOutput: string): FfmpegVersion | null {
   // Git snapshot format: "N-<number>-g<hash>" — treat as current major version (7+)
   // These are development builds and always well above any minimum requirement.
   if (/^N-\d+-g[0-9a-f]+/i.test(raw)) {
+    return { major: 99, minor: 0, patch: 0, raw };
+  }
+
+  // Date-based / git builds: "2024-05-01-git-abcdef", "git-2024-05-01-abcdef",
+  // "2024-05-01-build" (gyan.dev / BtbN / johnvansickle snapshots) — treat as modern.
+  if (/^(?:git-)?\d{4}-\d{2}-\d{2}/.test(raw) || /^git-/i.test(raw)) {
     return { major: 99, minor: 0, patch: 0, raw };
   }
 

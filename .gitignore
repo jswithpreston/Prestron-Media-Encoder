@@ -44,3 +44,5 @@ logs/
 
 
 .kiro
+# Local tooling output
+graphify-out/

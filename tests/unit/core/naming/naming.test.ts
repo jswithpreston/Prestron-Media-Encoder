@@ -170,3 +170,108 @@ describe("buildOutputName — movie", () => {
     expect(name).toMatch(/\.mkv$/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// CORE-H4 / SEC-M1 / SEC-M2 / CORE-L4 / CORE-L5
+// ---------------------------------------------------------------------------
+
+import { appendToStem, sanitizeStem, truncateUtf8 } from "../../../../src/core/naming/index.js";
+
+describe("buildOutputName — long names keep the extension (CORE-H4, SEC-M1)", () => {
+  it("truncates the stem, never the .mkv extension", () => {
+    const name = buildOutputName(
+      ctx({ mediaInfo: { ...ctx().mediaInfo, tags: { title: "A".repeat(400) } } }),
+    );
+    expect(name.endsWith(".mkv")).toBe(true);
+    expect(Buffer.byteLength(name, "utf8")).toBeLessThanOrEqual(200);
+  });
+
+  it("truncates multi-byte titles on a code point boundary", () => {
+    const name = buildOutputName(
+      ctx({ mediaInfo: { ...ctx().mediaInfo, tags: { title: "日本語".repeat(80) } } }),
+    );
+    expect(name.endsWith(".mkv")).toBe(true);
+    expect(name).not.toContain("\ufffd");
+    expect(Buffer.byteLength(name, "utf8")).toBeLessThanOrEqual(200);
+  });
+
+  it("appends .mkv even when a custom template has no extension", () => {
+    expect(buildOutputName(ctx({ template: "{title}" }))).toMatch(/\.mkv$/);
+  });
+
+  it("does not double the extension when the template already has it", () => {
+    expect(buildOutputName(ctx({ template: "{title}.{ext}" }))).not.toMatch(/\.mkv\.mkv$/);
+  });
+
+  it("sanitizeFilename keeps a short extension when truncating", () => {
+    const r = sanitizeFilename(`${"x".repeat(300)}.mkv`);
+    expect(r.endsWith(".mkv")).toBe(true);
+    expect(Buffer.byteLength(r)).toBeLessThanOrEqual(200);
+  });
+});
+
+/* eslint-disable no-control-regex */
+describe("sanitization hardening (SEC-M2)", () => {
+  it("strips NUL and control characters", () => {
+    expect(sanitizeStem("a\u0000b\u001fc\u007fd")).not.toMatch(/[\u0000-\u001f\u007f]/);
+    const name = buildOutputName(
+      ctx({ mediaInfo: { ...ctx().mediaInfo, tags: { title: "Ti\u0000tle\n" } } }),
+    );
+    expect(name).not.toMatch(/[\u0000-\u001f]/);
+  });
+
+  it("prefixes Windows reserved device names", () => {
+    expect(sanitizeStem("CON")).toBe("_CON");
+    expect(sanitizeStem("lpt1")).toBe("_lpt1");
+    expect(
+      buildOutputName(
+        ctx({ template: "{title}", mediaInfo: { ...ctx().mediaInfo, tags: { title: "NUL" } } }),
+      ),
+    ).toBe("_NUL.mkv");
+  });
+
+  it("removes trailing dots/spaces and leading dots", () => {
+    expect(sanitizeStem("Movie... ")).toBe("Movie");
+    expect(sanitizeStem(".hidden")).toBe("hidden");
+  });
+
+  it("falls back to the source stem for empty / '.' / '..' titles", () => {
+    for (const title of ["", ".", "..", "///", "   "]) {
+      const name = buildOutputName(
+        ctx({ template: "{title}", mediaInfo: { ...ctx().mediaInfo, tags: { title } } }),
+      );
+      expect(name).toBe("episode.mkv");
+    }
+  });
+
+  it("never yields path separators", () => {
+    const name = buildOutputName(
+      ctx({ mediaInfo: { ...ctx().mediaInfo, tags: { title: "../../x" } } }),
+    );
+    expect(name).not.toMatch(/[/\\]/);
+    expect(name.startsWith(".")).toBe(false);
+  });
+});
+
+describe("helpers", () => {
+  it("truncateUtf8 never splits a code point", () => {
+    expect(truncateUtf8("日本語", 4)).toBe("日");
+    expect(truncateUtf8("abc", 10)).toBe("abc");
+  });
+
+  it("appendToStem inserts before the extension within the byte limit", () => {
+    expect(appendToStem("a.mkv", " [abc123]")).toBe("a [abc123].mkv");
+    const long = appendToStem(`${"x".repeat(250)}.mkv`, " [abc123]");
+    expect(long.endsWith(" [abc123].mkv")).toBe(true);
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("year fallback from filename (CORE-L5)", () => {
+  it("uses (2019) from the source filename when no tag is present", () => {
+    const name = buildOutputName(
+      ctx({ mediaInfo: { ...ctx().mediaInfo, path: "/m/Cool Movie (2019).mkv" } }),
+    );
+    expect(name).toContain("(2019)");
+  });
+});

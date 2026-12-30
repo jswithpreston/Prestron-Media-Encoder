@@ -1,9 +1,8 @@
 /**
  * Lazily detects and caches FFmpeg capabilities for CLI commands.
- * Exits with code 3 if FFmpeg is missing or incompatible.
+ * Throws ExitError(3) if FFmpeg is missing or incompatible.
  */
 
-import { execa } from "execa";
 import {
   detectCapabilities,
   FfmpegNotFoundError,
@@ -11,25 +10,19 @@ import {
   FfmpegMissingLibx265Error,
   EXIT_CODE_FFMPEG,
   type FfmpegCapabilities,
-  type ProcessRunner,
 } from "../core/ffmpeg/capabilities.js";
+import { shortExecaRunner } from "../platform/execaRunner.js";
+import { resolveBinaries } from "./binaries.js";
+import { ExitError } from "./errors.js";
 
 let cached: FfmpegCapabilities | null = null;
 
-const execaRunner: ProcessRunner = {
-  async run(binary, args) {
-    const result = await execa(binary, args, { reject: false });
-    if (result.exitCode === undefined) {
-      throw Object.assign(new Error(`${binary}: command not found`), { code: "ENOENT" });
-    }
-    return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
-  },
-};
-
-export async function getCapabilities(ffmpegPath = "ffmpeg"): Promise<FfmpegCapabilities> {
+export async function getCapabilities(
+  ffmpegPath: string = resolveBinaries().ffmpegPath,
+): Promise<FfmpegCapabilities> {
   if (cached) return cached;
   try {
-    cached = await detectCapabilities(execaRunner, ffmpegPath);
+    cached = await detectCapabilities(shortExecaRunner, ffmpegPath);
     return cached;
   } catch (err) {
     if (
@@ -37,9 +30,13 @@ export async function getCapabilities(ffmpegPath = "ffmpeg"): Promise<FfmpegCapa
       err instanceof FfmpegVersionError ||
       err instanceof FfmpegMissingLibx265Error
     ) {
-      console.error(err.message);
-      process.exit(EXIT_CODE_FFMPEG);
+      throw new ExitError(EXIT_CODE_FFMPEG, err.message);
     }
     throw err;
   }
+}
+
+/** @internal tests */
+export function _resetCapabilitiesCache(): void {
+  cached = null;
 }
