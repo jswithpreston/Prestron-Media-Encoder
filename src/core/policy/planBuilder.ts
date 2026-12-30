@@ -618,6 +618,7 @@ export function buildPlan(
     template:
       options?.namingTemplate ??
       (options?.kind === "musicVideo" ? kindPreset?.namingTemplate : undefined),
+    outputVideoCodec: videoAction === "encode" ? "hevc" : undefined,
   });
   const outputFile = join(outputDir, outputName);
   const partFile = `${outputFile}.part`;
