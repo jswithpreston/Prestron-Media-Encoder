@@ -447,6 +447,42 @@ describe("StartupCard", () => {
     r2.unmount();
   });
 
+  it("low-bitrate files count as marginal with a hint; with force they count as encodes", () => {
+    // The fixture is H.264 at bpp 0.04 (below the marginal threshold).
+    const files = [batchFile(A), batchFile("/media/Show/Show.S01E02.mkv")];
+    const off = render(<StartupCard rootDir="/media/Show" files={files} ffmpegCaps={CAPS} />);
+    const offFrame = off.lastFrame() ?? "";
+    expect(offFrame).toContain("0 encode");
+    expect(offFrame).toContain("2 marginal");
+    expect(offFrame).toContain("already small or efficient");
+    expect(offFrame).toContain("/force");
+    off.unmount();
+
+    const on = render(<StartupCard rootDir="/media/Show" files={files} ffmpegCaps={CAPS} force />);
+    const onFrame = on.lastFrame() ?? "";
+    expect(onFrame).toContain("2 encode");
+    expect(onFrame).not.toContain("marginal");
+    expect(onFrame).not.toContain("already small or efficient");
+    on.unmount();
+  });
+
+  it("no force hint when some files would be encoded", () => {
+    const strong = mediaInfo({
+      path: A,
+      video: { ...mediaInfo().video, bitrateKbps: 12000, bpp: 0.24 },
+    });
+    const files = [
+      batchFile(A, { mediaInfo: strong, plan: planFor(A, strong) }),
+      batchFile("/media/Show/Show.S01E02.mkv"),
+    ];
+    const r = render(<StartupCard rootDir="/media/Show" files={files} ffmpegCaps={CAPS} />);
+    const frame = r.lastFrame() ?? "";
+    expect(frame).toContain("1 encode");
+    expect(frame).toContain("1 marginal");
+    expect(frame).not.toContain("already small or efficient");
+    r.unmount();
+  });
+
   it("an audio-only folder is described as audio", () => {
     const audio = mediaInfo({ path: "/m/a.flac", mediaClass: "audio" });
     const r = render(

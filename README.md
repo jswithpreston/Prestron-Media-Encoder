@@ -194,6 +194,9 @@ Encoded files appear in `Season 1/Prestron-Encoded/`.
 In the TUI, type `/` for the command list. `/kind` opens the media-kind picker; the startup
 screen suggests a kind from the file names and streams. If you picked a kind for this folder
 before, it is restored and the log says `Using remembered kind <kind> for this folder`.
+When the startup card counts files as marginal (already low bitrate) or skip (already
+efficient), `/force` (or "Encode anyway" in `/settings`) counts them as encodes and re-encodes
+HEVC/AV1/VP9 video instead of copying it; like `--force`, it is not remembered for the folder.
 
 ---
 
@@ -347,7 +350,7 @@ prestron config list                       # what is set; --keys lists every key
 on `encode`, or `/kind`, `/profile`, `/settings` in the TUI) are remembered in
 `$XDG_STATE_HOME/prestron/folders.json` (usually `~/.local/state/prestron/folders.json`), keyed
 by the folder's real path. Next time, the CLI and TUI start from them and print
-`Using remembered kind <kind> for this folder`. `--force` and `--overwrite` are never remembered.
+`Using remembered kind <kind> for this folder`. `--force` (`/force` in the TUI) and `--overwrite` are never remembered.
 Delete the file to forget every folder.
 
 A broken config file stops commands with exit code 2 and a message naming the bad key;
@@ -454,7 +457,7 @@ prestron completion bash|zsh|fish
 | `--option <id>`         | Kind option, repeatable (see `prestron kinds`)             |
 | `--naming-template <t>` | Output file naming template                                |
 | `--overwrite`           | Re-encode even if a verified output already exists         |
-| `--force`               | Encode even if source is already HEVC/AV1/VP9              |
+| `--force`               | Re-encode HEVC/AV1/VP9 video too (otherwise it is copied)  |
 | `--dry-run`             | Preview only (`encode`, `resume`, `clean`)                 |
 | `--json`                | JSON output; NDJSON events for `encode` / `resume` runs    |
 | `--quiet`               | Only errors and the final summary (`encode`, `resume`)     |

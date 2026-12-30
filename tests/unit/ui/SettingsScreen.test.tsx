@@ -6,7 +6,8 @@ import {
   DEFAULT_SETTINGS,
   type Settings,
 } from "../../../src/ui/screens/SettingsScreen.js";
-import { cycleValue } from "../../../src/ui/screens/SettingsScreen.js";
+import { cycleValue, renderValue } from "../../../src/ui/screens/SettingsScreen.js";
+import { keyboard, tick, KEY } from "../../helpers/ink.js";
 
 beforeAll(() => {
   // Patch mock Stdin prototype from ink-testing-library for Ink 5 useInput support
@@ -89,5 +90,38 @@ describe("SettingsScreen", () => {
       settings = cycleValue("crfOverride", settings, -1);
     }
     expect(settings.crfOverride).toBe(0);
+  });
+});
+
+describe("Encode anyway (force) setting", () => {
+  it("defaults to off and toggles both ways", () => {
+    expect(DEFAULT_SETTINGS.forceEncode).toBe(false);
+    expect(renderValue("forceEncode", DEFAULT_SETTINGS)).toBe("off");
+    const on = cycleValue("forceEncode", DEFAULT_SETTINGS, 1);
+    expect(on.forceEncode).toBe(true);
+    expect(renderValue("forceEncode", on)).toBe("on");
+    expect(cycleValue("forceEncode", on, -1).forceEncode).toBe(false);
+    // Other settings are untouched.
+    expect({ ...on, forceEncode: false }).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("is listed with a description, and saving keeps the toggled value", async () => {
+    const onSave = vi.fn();
+    const r = render(
+      React.createElement(SettingsScreen, {
+        settings: DEFAULT_SETTINGS,
+        onSave,
+        onCancel: vi.fn(),
+      }),
+    );
+    const kb = keyboard(r.stdin);
+    expect(r.lastFrame()).toContain("Encode anyway (force)");
+    await tick(100);
+    await kb.press(KEY.down, KEY.down, KEY.down, KEY.down);
+    expect(r.lastFrame()).toContain("judged marginal");
+    expect(r.lastFrame()).toContain("originals are never changed");
+    await kb.press(KEY.space, "s");
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ forceEncode: true }));
+    r.unmount();
   });
 });

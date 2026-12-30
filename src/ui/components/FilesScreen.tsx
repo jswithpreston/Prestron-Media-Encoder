@@ -28,6 +28,8 @@ import type { ProfileName } from "../../core/policy/profiles.js";
 export interface FilesScreenProps {
   files: BatchFile[];
   currentProfile: ProfileName;
+  /** "Encode anyway" is on (recommendations as with `encode --force`). */
+  force?: boolean | undefined;
   onSelectFile: (index: number) => void;
   onClose: () => void;
   mouseEnabled?: boolean;
@@ -69,6 +71,7 @@ function getBadge(rec: RecommendationResult): {
 export function FilesScreen({
   files,
   currentProfile,
+  force = false,
   onSelectFile,
   onClose,
   mouseEnabled = false,
@@ -87,7 +90,7 @@ export function FilesScreen({
           bpp: 0,
         };
       }
-      const rec = recommend(f.mediaInfo, undefined, { profileOverride: currentProfile });
+      const rec = recommend(f.mediaInfo, undefined, { profileOverride: currentProfile, force });
       const est = estimateSize(
         f.mediaInfo,
         rec,
@@ -101,7 +104,7 @@ export function FilesScreen({
         bpp: f.mediaInfo.video.bpp,
       };
     });
-  }, [files, currentProfile]);
+  }, [files, currentProfile, force]);
 
   // Windowing calculation
   const total = files.length;

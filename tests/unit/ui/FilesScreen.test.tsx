@@ -159,3 +159,50 @@ describe("InfoScreen component", () => {
     expect(frame).toContain("Estimated Storage Savings:");
   });
 });
+
+describe("Encode anyway (force) in FilesScreen and InfoScreen", () => {
+  it("a low-bitrate file is marginal by default and an encode with force", () => {
+    const off = render(
+      React.createElement(FilesScreen, {
+        files: [mockFile],
+        currentProfile: "series",
+        onSelectFile: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    patchStdin(off.stdin as Record<string, unknown>);
+    expect(off.lastFrame()).toContain("[MARGIN]");
+    off.unmount();
+
+    const on = render(
+      React.createElement(FilesScreen, {
+        files: [mockFile],
+        currentProfile: "series",
+        force: true,
+        onSelectFile: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    patchStdin(on.stdin as Record<string, unknown>);
+    expect(on.lastFrame()).toContain("[ENCODE]");
+    expect(on.lastFrame()).not.toContain("[MARGIN]");
+    on.unmount();
+  });
+
+  it("InfoScreen recommends a forced encode", () => {
+    const r = render(
+      React.createElement(InfoScreen, {
+        file: mockFile,
+        fileIndex: 0,
+        totalFiles: 1,
+        currentProfile: "series",
+        force: true,
+        onClose: vi.fn(),
+      }),
+    );
+    patchStdin(r.stdin as Record<string, unknown>);
+    expect(r.lastFrame()).toContain("[ENCODE]");
+    expect(r.lastFrame()).toContain("Re-encode forced by user option.");
+    r.unmount();
+  });
+});
