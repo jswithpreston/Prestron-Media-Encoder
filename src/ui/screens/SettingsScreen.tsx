@@ -1,7 +1,8 @@
 /**
  * SettingsScreen — in-app settings panel.
  *
- * Allows toggling: mouse support, branding metadata, quality preset override.
+ * Allows toggling: mouse support, branding metadata, quality preset override,
+ * and "encode anyway" (force).
  * Changes are in-memory only for v1; a persistent config file is a v2 feature.
  *
  * Keyboard:
@@ -23,6 +24,8 @@ export interface Settings {
   brandingEnabled: boolean;
   presetOverride: Preset | "auto";
   crfOverride: number | null;
+  /** Encode files judged marginal, risky or already efficient (same as `encode --force`). */
+  forceEncode: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -30,6 +33,7 @@ export const DEFAULT_SETTINGS: Settings = {
   brandingEnabled: true,
   presetOverride: "auto",
   crfOverride: null,
+  forceEncode: false,
 };
 
 export interface SettingsScreenProps {
@@ -71,13 +75,19 @@ const ROWS: SettingRow[] = [
     label: "CRF override",
     description: "Override CRF (0–51), auto = use profile default",
   },
+  {
+    key: "forceEncode",
+    label: "Encode anyway (force)",
+    description:
+      "Also re-encode files judged marginal or risky, and HEVC/AV1/VP9 video (normally copied). Savings may be small or the output larger; originals are never changed.",
+  },
 ];
 
 // ---------------------------------------------------------------------------
 // Value rendering
 // ---------------------------------------------------------------------------
 
-function renderValue(key: SettingKey, settings: Settings): string {
+export function renderValue(key: SettingKey, settings: Settings): string {
   switch (key) {
     case "mouseEnabled":
       return settings.mouseEnabled ? "on" : "off";
@@ -87,6 +97,8 @@ function renderValue(key: SettingKey, settings: Settings): string {
       return settings.presetOverride;
     case "crfOverride":
       return settings.crfOverride !== null ? String(settings.crfOverride) : "auto";
+    case "forceEncode":
+      return settings.forceEncode ? "on" : "off";
   }
 }
 
@@ -112,6 +124,9 @@ export function cycleValue(
       break;
     case "brandingEnabled":
       s.brandingEnabled = !s.brandingEnabled;
+      break;
+    case "forceEncode":
+      s.forceEncode = !s.forceEncode;
       break;
     case "presetOverride": {
       const opts: (Preset | "auto")[] = ["auto", ...PRESETS];
@@ -222,12 +237,12 @@ export function SettingsScreen({
               {selected ? (
                 <Text color="cyan">
                   {"▶ "}
-                  {row.label.padEnd(22)}
+                  {row.label.padEnd(24)}
                 </Text>
               ) : (
                 <Text>
                   {"  "}
-                  {row.label.padEnd(22)}
+                  {row.label.padEnd(24)}
                 </Text>
               )}
               {selected ? (

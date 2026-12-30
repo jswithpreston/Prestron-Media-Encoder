@@ -57,6 +57,7 @@ import { LiveProgressLine } from "./components/LiveProgressLine.js";
 import { ResultsTable, type FileResult } from "./components/ResultsTable.js";
 import { FilesScreen } from "./components/FilesScreen.js";
 import { InfoScreen } from "./components/InfoScreen.js";
+import { recommend } from "../core/recommendation/index.js";
 import { SettingsScreen, DEFAULT_SETTINGS, type Settings } from "./screens/SettingsScreen.js";
 import type { RememberedOptions } from "../cli/folderMemory.js";
 import { memoryForKindChoice, sessionDefaults, sessionKindNote } from "./sessionDefaults.js";
@@ -176,6 +177,7 @@ export function App({
     crfOverride: settings.crfOverride ?? undefined,
     presetOverride: settings.presetOverride === "auto" ? undefined : settings.presetOverride,
     brandingEnabled: settings.brandingEnabled,
+    force: settings.forceEncode,
     mouseEnabled: settings.mouseEnabled,
     ffmpegPath,
     ffprobePath,
@@ -314,6 +316,7 @@ export function App({
           ffmpegCaps={ffmpegCaps}
           recoveryMessages={batchState.recoveryMessages}
           currentProfile={currentProfile}
+          force={settings.forceEncode}
         />
       ));
     }
@@ -445,13 +448,23 @@ export function App({
             files={scannedFiles}
             ffmpegCaps={ffmpegCaps}
             currentProfile={currentProfile}
+            force={settings.forceEncode}
           />
         ));
       } finally {
         scanBusyRef.current = false;
       }
     },
-    [startScan, ffmpegCaps, currentProfile, applyProfile, appendLog, folderMemory, rootDir],
+    [
+      startScan,
+      ffmpegCaps,
+      currentProfile,
+      applyProfile,
+      appendLog,
+      folderMemory,
+      rootDir,
+      settings.forceEncode,
+    ],
   );
 
   const kindCandidates = useMemo(
@@ -1065,6 +1078,39 @@ export function App({
           setActivePanel("settings");
           break;
 
+        case "force": {
+          if (isEncoding) {
+            appendLog(() => (
+              <Box>
+                <Text color="yellow">
+                  An encode is running; change “Encode anyway” after it finishes.
+                </Text>
+              </Box>
+            ));
+            break;
+          }
+          const next = !settings.forceEncode;
+          setSettings((s) => ({ ...s, forceEncode: next }));
+          // Re-plan now: the hook's options ref is only refreshed on the next render.
+          if (ffmpegCaps) applyProfile(currentProfile, ffmpegCaps, { force: next });
+          const encodable = batchState.files.filter(
+            (f) =>
+              f.mediaInfo !== null &&
+              recommend(f.mediaInfo, undefined, { profileOverride: currentProfile, force: next })
+                .action === "encode",
+          ).length;
+          appendLog(() => (
+            <Box>
+              <Text color={next ? "green" : "yellow"}>
+                Encode anyway: {next ? "on" : "off"} ({String(encodable)} of{" "}
+                {String(batchState.files.length)} files recommended for encoding). Type /force to
+                turn it {next ? "off" : "on"}.
+              </Text>
+            </Box>
+          ));
+          break;
+        }
+
         case "status":
           appendLog(() => {
             const pending = batchState.files.filter(
@@ -1210,7 +1256,13 @@ export function App({
                   <Text bold color="yellow">
                     /settings
                   </Text>{" "}
-                  - Configure mouse, branding, and quality presets
+                  - Configure mouse, branding, quality presets and “Encode anyway”
+                </Text>
+                <Text>
+                  <Text bold color="yellow">
+                    /force
+                  </Text>{" "}
+                  - Toggle “Encode anyway” (also encode marginal or already-efficient files)
                 </Text>
                 <Text>
                   <Text bold color="yellow">
@@ -1250,7 +1302,19 @@ export function App({
           break;
       }
     },
-    [batchState, isEncoding, abort, rootDir, handleStartScan, appendLog, quit],
+    [
+      batchState,
+      isEncoding,
+      abort,
+      rootDir,
+      handleStartScan,
+      appendLog,
+      quit,
+      settings.forceEncode,
+      ffmpegCaps,
+      applyProfile,
+      currentProfile,
+    ],
   );
 
   const handleCommandSubmit = useCallback(
@@ -1597,12 +1661,18 @@ export function App({
                 crfOverride: s.crfOverride ?? undefined,
                 presetOverride: s.presetOverride === "auto" ? undefined : s.presetOverride,
                 brandingEnabled: s.brandingEnabled,
+                force: s.forceEncode,
               });
             }
             setActivePanel(null);
             appendLog(() => (
               <Box>
-                <Text color="green">Settings updated.</Text>
+                <Text color="green">
+                  Settings updated.
+                  {s.forceEncode !== settings.forceEncode
+                    ? ` Encode anyway: ${s.forceEncode ? "on" : "off"}.`
+                    : ""}
+                </Text>
               </Box>
             ));
           }}
@@ -1614,6 +1684,7 @@ export function App({
         <FilesScreen
           files={batchState.files}
           currentProfile={currentProfile}
+          force={settings.forceEncode}
           onSelectFile={(idx) => {
             setSelectedInfoIndex(idx);
             setActivePanel("info");
@@ -1632,6 +1703,7 @@ export function App({
             fileIndex={Math.min(selectedInfoIndex, batchState.files.length - 1)}
             totalFiles={batchState.files.length}
             currentProfile={currentProfile}
+            force={settings.forceEncode}
             onClose={() => setActivePanel("files")}
           />
         )}

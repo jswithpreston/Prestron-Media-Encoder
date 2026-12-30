@@ -518,7 +518,10 @@ export function addPlanningOptions(cmd: Command): Command {
     .option("--crf <n>", "Override CRF (0-51)")
     .option("--preset <name>", "Override x265 preset")
     .option("--audio <recipe>", `Audio recipe: ${AUDIO_CHOICES.join("|")} (default: from the kind)`)
-    .option("--force", "Encode even if source is already HEVC/AV1/VP9")
+    .option(
+      "--force",
+      "Re-encode video even if the source is already HEVC/AV1/VP9 (otherwise the video stream is copied)",
+    )
     .option("--overwrite", "Overwrite existing output files")
     .option("--naming-template <tpl>", "Output file naming template")
     .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag")

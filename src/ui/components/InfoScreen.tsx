@@ -22,6 +22,8 @@ export interface InfoScreenProps {
   fileIndex: number;
   totalFiles: number;
   currentProfile: ProfileName;
+  /** "Encode anyway" is on (recommendations as with `encode --force`). */
+  force?: boolean | undefined;
   onClose: () => void;
 }
 
@@ -50,14 +52,15 @@ export function InfoScreen({
   fileIndex,
   totalFiles,
   currentProfile,
+  force = false,
   onClose,
 }: InfoScreenProps): React.ReactElement {
   const mediaInfo = file.mediaInfo;
 
   const rec = useMemo(() => {
     if (!mediaInfo) return null;
-    return recommend(mediaInfo, undefined, { profileOverride: currentProfile });
-  }, [mediaInfo, currentProfile]);
+    return recommend(mediaInfo, undefined, { profileOverride: currentProfile, force });
+  }, [mediaInfo, currentProfile, force]);
 
   const est = useMemo(() => {
     if (!mediaInfo || !rec) return null;

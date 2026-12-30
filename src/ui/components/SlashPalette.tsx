@@ -22,6 +22,7 @@ export type SlashCommand =
   | "verify"
   | "report"
   | "settings"
+  | "force"
   | "status"
   | "cancel"
   | "help"
@@ -48,6 +49,7 @@ export const ALL_COMMANDS: CommandDef[] = [
   { name: "verify", description: "Re-verify files in Prestron-Encoded" },
   { name: "report", description: "Show / export results (JSON/CSV/text)" },
   { name: "settings", description: "Quality, preset, branding, mouse…" },
+  { name: "force", description: "Toggle “Encode anyway” for marginal / already-efficient files" },
   { name: "status", description: "Show batch status and active jobs" },
   { name: "cancel", description: "Abort current encode safely" },
   { name: "help", description: "Show keybindings and commands" },

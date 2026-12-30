@@ -15,6 +15,8 @@ export interface StartupCardProps {
   recoveryMessages?: string[];
   maxDisplayFiles?: number;
   currentProfile?: ProfileName;
+  /** "Encode anyway" is on: count marginal/skipped files as encodes. */
+  force?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -34,6 +36,7 @@ export function StartupCard({
   recoveryMessages = [],
   maxDisplayFiles = 6,
   currentProfile = "series",
+  force = false,
 }: StartupCardProps): React.ReactElement {
   const displayedFiles = files.slice(0, maxDisplayFiles);
   const remainingCount = files.length - displayedFiles.length;
@@ -43,12 +46,18 @@ export function StartupCard({
   const items = validFiles.map((f) => {
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const info = f.mediaInfo!;
-    const rec = recommend(info, undefined, { profileOverride: currentProfile });
+    const rec = recommend(info, undefined, { profileOverride: currentProfile, force });
     const est = estimateSize(info, rec, currentProfile === "auto" ? undefined : currentProfile);
     return { mediaInfo: info, recommendation: rec, estimate: est };
   });
 
   const folderSummary = items.length > 0 ? computeFolderSummary(items) : null;
+  // Nothing would be encoded, but some files were only held back as marginal or
+  // already efficient: point at the setting that encodes them anyway.
+  const showForceHint =
+    !force &&
+    folderSummary?.encodeCount === 0 &&
+    (folderSummary.marginalCount > 0 || folderSummary.skipCount > 0);
 
   return (
     <Box
@@ -151,6 +160,12 @@ export function StartupCard({
                   {String(folderSummary.estimatedSavings.likelyPercent)}%)
                 </Text>
               </Box>
+              {showForceHint && (
+                <Text color="yellow">
+                  These files are already small or efficient, so little would be saved. Type /force
+                  (or turn on “Encode anyway” in /settings) to re-encode them anyway.
+                </Text>
+              )}
               <Text dimColor>
                 Type /files to browse file details or /info &lt;number&gt; to inspect a specific
                 file.
