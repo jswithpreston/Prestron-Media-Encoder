@@ -63,8 +63,9 @@ for future releases. Each item has a clean extension point in the existing code.
 
 ## Known limitations in v1
 
-- HDR10 static metadata (MaxCLL, MaxFALL) and Dolby Vision RPU are **not re-injected** in v1.
-  A warning is shown for HDR sources but color signaling (transfer, primaries, space) is preserved.
+- **HDR10+ dynamic metadata is not preserved.** HDR10 static metadata (mastering display,
+  MaxCLL) is re-injected and colour signalling is kept. Dolby Vision profile 5 is copied
+  unchanged; other Dolby Vision profiles are re-encoded as their HDR10 base layer (RPU dropped).
 - **Mid-file resume only for segmented video** — video over 20 minutes (or `--resumable`)
   resumes from its last verified segment; shorter files, audio and copies restart from zero.
 - **No hardware encoding** — all encoding is CPU-based (libx265 software encoder).
