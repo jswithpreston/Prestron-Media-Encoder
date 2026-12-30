@@ -76,7 +76,7 @@ export async function inspectResume(
         wouldRequeue.push(entry(`failed: ${j.error ?? "unknown error"}`));
         break;
       case "done": {
-        let ok = false;
+        let ok: boolean;
         try {
           ok = (await stat(j.outputPath)).size > 0;
         } catch {

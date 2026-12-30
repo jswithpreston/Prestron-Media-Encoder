@@ -76,10 +76,10 @@ interface CmdModel {
 }
 
 function optModel(o: Option): OptModel {
-  const long = o.long ?? undefined;
+  const long = o.long;
   return {
     long,
-    short: o.short ?? undefined,
+    short: o.short,
     description: o.description,
     takesValue: o.required || o.optional,
     values: long ? OPTION_VALUES[long] : undefined,
@@ -99,7 +99,7 @@ const HELP_OPT: OptModel = {
 };
 
 export function modelOf(cmd: Command): CmdModel {
-  const args: readonly Argument[] = cmd.registeredArguments;
+  const args = cmd.registeredArguments;
   const first = args[0];
   return {
     name: cmd.name(),

@@ -29,7 +29,7 @@ import {
   type FfmpegCapabilities,
 } from "../core/ffmpeg/capabilities.js";
 import { shortExecaRunner } from "../platform/execaRunner.js";
-import { verifyFolder, type VerifyEntry } from "../cli/verify.js";
+import { verifyFolder } from "../cli/verify.js";
 import { suggestCommand } from "./suggest.js";
 import { runSampleEncode } from "../core/ffmpeg/sampleRunner.js";
 import { openJournalStore } from "../core/jobs/journalDb.js";
@@ -977,7 +977,7 @@ export function App({
           void (async () => {
             const store = openJournalStore();
             try {
-              const entries: VerifyEntry[] = await verifyFolder(store, rootDir, {
+              const entries = await verifyFolder(store, rootDir, {
                 ffmpegPath,
                 ffprobePath,
               });
@@ -1056,7 +1056,7 @@ export function App({
               );
             }
 
-            const results: FileResult[] = toResults(batchState.files);
+            const results = toResults(batchState.files);
             return <ResultsTable results={results} outputDir={join(rootDir, "Prestron-Encoded")} />;
           });
           break;

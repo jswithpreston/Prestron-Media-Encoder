@@ -235,9 +235,7 @@ describe("sqliteJournalStore — transitionJobState", () => {
     const s = makeStore();
     const batch = makeBatch(s);
     const job = s.createJob(makeJobData(batch.id)); // state = pending
-    expect(() => s.transitionJobState(job.id, "encoding", "done")).toThrowError(
-      StateTransitionError,
-    );
+    expect(() => s.transitionJobState(job.id, "encoding", "done")).toThrow(StateTransitionError);
   });
 
   it("StateTransitionError contains the correct states", () => {

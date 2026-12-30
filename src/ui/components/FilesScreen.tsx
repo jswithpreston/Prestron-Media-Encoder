@@ -22,7 +22,7 @@ import type { BatchFile } from "../hooks/useBatch.js";
 import { useMouse, type MouseEvent } from "../hooks/useMouse.js";
 import { fitDisplay } from "../../platform/displayString.js";
 import { recommend, type RecommendationResult } from "../../core/recommendation/index.js";
-import { estimateSize, type SizeEstimate } from "../../core/estimation/index.js";
+import { estimateSize } from "../../core/estimation/index.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 
 export interface FilesScreenProps {
@@ -88,7 +88,7 @@ export function FilesScreen({
         };
       }
       const rec = recommend(f.mediaInfo, undefined, { profileOverride: currentProfile });
-      const est: SizeEstimate = estimateSize(
+      const est = estimateSize(
         f.mediaInfo,
         rec,
         currentProfile === "auto" ? undefined : currentProfile,

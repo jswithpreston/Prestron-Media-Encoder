@@ -414,7 +414,7 @@ describe.skipIf(!pty)("PTY terminal restoration", () => {
         return p.length > 0 ? p : null;
       }, 10000);
       if (!ffmpegPids) throw new Error("no ffmpeg child process found under the PTY session");
-      const pids: number[] = ffmpegPids;
+      const pids = ffmpegPids;
 
       // Simulate the terminal window being closed (SIGHUP).
       session.pty.kill("SIGHUP");
