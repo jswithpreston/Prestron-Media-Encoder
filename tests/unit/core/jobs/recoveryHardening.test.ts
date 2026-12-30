@@ -88,6 +88,37 @@ describe("recoverFolder hardening", () => {
     expect(after?.ffmpegPid).toBeUndefined();
   });
 
+  it.runIf(linux)(
+    "terminates a segment-encode PID whose cmdline points into the job's segment dir",
+    async () => {
+      const job = makeJob("seg.mkv");
+      const segDir = join(encoded, ".prestron-segments", job.id);
+      await mkdir(segDir, { recursive: true });
+      store.createJobSegments(job.id, [
+        {
+          idx: 0,
+          startSecs: 0,
+          endSecs: 300,
+          partPath: join(segDir, "seg-0000.mkv"),
+          fingerprint: "f",
+        },
+      ]);
+      store.transitionSegmentState(job.id, 0, "pending", "encoding");
+      const tmp = join(segDir, "seg-0000.mkv.part");
+      await writeFile(tmp, "x");
+      const child = spawnWithArg(tmp);
+      await waitStart();
+      store.transitionJobState(job.id, "pending", "encoding");
+      store.transitionJobState(job.id, "encoding", "encoding", { ffmpegPid: pidOf(child) });
+
+      const report = await recoverFolder(store, root);
+      expect(report.orphanedFfmpegPidsTerminated).toContain(child.pid);
+      expect(report.resumableJobs.map((r) => r.jobId)).toEqual([job.id]);
+      await expect(stat(tmp)).rejects.toThrow();
+      expect(store.getJobSegments(job.id)[0]?.state).toBe("pending");
+    },
+  );
+
   it.runIf(linux)("does not signal a journal PID that belongs to another process", async () => {
     const job = makeJob("b.mkv");
     const child = spawnWithArg("something-else");
