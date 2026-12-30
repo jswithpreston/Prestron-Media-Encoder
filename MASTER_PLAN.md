@@ -1,0 +1,163 @@
+# Prestron Media Encoder: Master Plan to 1.0
+
+Status at the time of writing (2026-12-30): version `0.1.0-alpha.5`, branch `audit-fixes` (PR #1) open, Linux CI green including real x265 integration tests and the PTY e2e suite. Estimated completion: about 75% of a trustworthy 1.0.
+
+This plan replaces nothing: `AUDIT.md` holds the findings and designs, `docs/roadmap.md` holds the longer-term ideas. This file is the order of work, with exit criteria for each phase.
+
+**Owners**
+
+- **You:** things only a person with real media, accounts or a real terminal can do.
+- **Claude:** code, tests, docs and CI changes, done on a branch and reviewed in a PR.
+
+**Rule for every phase:** a phase is done only when its exit criteria are checked off, CI is green, and the change is merged to `main`.
+
+---
+
+## Phase 0: Land what exists (1-2 days)
+
+Goal: get `audit-fixes` onto `main` without surprises.
+
+| # | Task | Owner |
+|---|---|---|
+| 0.1 | Confirm the macOS CI job runs and passes (it was stuck in the runner queue) | Claude |
+| 0.2 | Install full ffmpeg locally: enable RPM Fusion, then `sudo dnf swap ffmpeg-free ffmpeg --allowerasing` | You |
+| 0.3 | Smoke-test by hand: `prestron encode <short clip> --yes`, `prestron status`, `prestron verify` | You |
+| 0.4 | Smoke-test the TUI by hand: open a folder, `/kind`, `/profile`, start an encode, press Ctrl-C, answer the prompt, then `prestron resume` | You |
+| 0.5 | Fix anything 0.3-0.4 turns up | Claude |
+| 0.6 | Merge PR #1 | You |
+
+**Exit criteria**
+
+- [ ] All CI jobs green, macOS included
+- [ ] One real HEVC encode verified on your machine
+- [ ] Ctrl-C then resume works in the TUI
+- [ ] PR #1 merged
+
+---
+
+## Phase 1: Real-media validation (1 week)
+
+Goal: prove the presets and edge cases on real files, not synthetic test sources.
+
+| # | Task | Owner |
+|---|---|---|
+| 1.1 | Build a private test set (not committed): 1 anime episode with dual audio and ASS subs, 1 TV episode, 1 SDR movie, 1 HDR10 movie, 1 Dolby Vision file (profile 5 or 8), 1 FLAC album with cover art, 1 MP3 album, 1 music video | You |
+| 1.2 | Add a `prestron doctor` command: ffmpeg/ffprobe versions, required encoders, disk space, journal path and permissions | Claude |
+| 1.3 | Add a validation script that runs every kind over a folder and writes a size, time and verify report | Claude |
+| 1.4 | Run 1.3 over the test set and eyeball the outputs (quality, audio tracks, subtitles, chapters, cover art, tags) | You |
+| 1.5 | Tune per-kind CRF and preset defaults from 1.4; fix HDR/DV metadata bugs found | Claude |
+| 1.6 | Turn every bug found into a regression test with a tiny generated fixture | Claude |
+
+**Exit criteria**
+
+- [ ] Every kind produces an output you would keep, for every file in the test set
+- [ ] HDR10 metadata survives (checked with `ffprobe` side data); DV profile 5 is copied, not broken
+- [ ] `prestron doctor` reports a clean bill of health on your machine
+
+---
+
+## Phase 2: True resume, segment checkpointing (2-3 weeks)
+
+Goal: an interrupted encode continues from where it stopped instead of restarting the file. This is the largest missing feature (`AUDIT.md` section 6, item 9).
+
+| # | Task | Owner |
+|---|---|---|
+| 2.1 | Design note: keyframe-aligned segments of 5-10 min, a `job_segments` journal table, how audio, subtitles, chapters and HDR/DV metadata are mapped once from the source | Claude |
+| 2.2 | Journal migration 3: `job_segments` (index, start, end, state, part path, size) | Claude |
+| 2.3 | Segment encoder: video-only segments, then one final mux of video segments + source audio/subs/chapters via the concat demuxer | Claude |
+| 2.4 | Resume logic: skip verified segments, re-encode the interrupted one, then mux, verify and promote as today | Claude |
+| 2.5 | `--resumable` flag (default on for files over ~20 min, off for audio) and progress/ETA across restarts in `status` | Claude |
+| 2.6 | Crash-injection tests: kill at every segment and mux transition, then resume and verify | Claude |
+| 2.7 | Real test: start a movie encode, kill the terminal at 40%, resume, compare the result with a non-resumed encode | You |
+
+**Exit criteria**
+
+- [ ] Killing an encode at any point loses at most one segment of work
+- [ ] Resumed output passes verify and matches a clean encode in duration, streams and metadata
+- [ ] No regression in the Phase 1 test set
+
+---
+
+## Phase 3: Media-kind polish (1 week)
+
+Goal: the picker and suggestions feel finished.
+
+| # | Task | Owner |
+|---|---|---|
+| 3.1 | Make every suggestion option actionable (not only CRF ones): keep/drop subtitle languages, audio language order, audio codec, 10-bit on/off | Claude |
+| 3.2 | Per-folder memory: remember the chosen kind and options for a folder | Claude |
+| 3.3 | Config file `~/.config/prestron/config.toml` with `prestron config get|set|edit` (defaults per kind, binary paths, naming templates) | Claude |
+| 3.4 | Decide whether the kind picker should open by itself after a scan (today it is a hint plus `/kind`); if yes, make it keyboard-only so the idle-prompt rules still hold | You decide, Claude builds |
+| 3.5 | Music: track numbering and `{artist}/{album}/{track} - {title}` folder templates; FLAC to Opus keeps tags | Claude |
+
+**Exit criteria**
+
+- [ ] Every suggestion shown in the picker changes the plan when toggled
+- [ ] Re-opening a folder restores its last kind and options
+
+---
+
+## Phase 4: Hardening and the open review items (3-5 days)
+
+| # | Task | Owner |
+|---|---|---|
+| 4.1 | Orphan `.part` sweep must skip subtrees held by another live instance's lock | Claude |
+| 4.2 | Lock staleness on macOS (no `/proc`): heartbeat timestamp plus age fallback | Claude |
+| 4.3 | Recovery: refresh `outputSize` instead of re-queueing done jobs whose size changed | Claude |
+| 4.4 | Journal: `PRAGMA quick_check` on startup with automatic backup and a rebuild-from-output-folders fallback | Claude |
+| 4.5 | `prestron clean`: preview and remove orphan `.part` files and stale rows | Claude |
+| 4.6 | Raise coverage of `src/cli` and `src/ui` (currently low) to at least 60% | Claude |
+
+**Exit criteria**
+
+- [ ] All five low findings from the PR #1 review closed
+- [ ] Coverage thresholds raised in `vitest.config.ts` and passing in CI
+
+---
+
+## Phase 5: Release 1.0 (3-5 days)
+
+| # | Task | Owner |
+|---|---|---|
+| 5.1 | Fix the LICENSE holder name to match `package.json` (or the other way round) | You decide |
+| 5.2 | Create the `npm-publish` environment in GitHub settings with you as required reviewer | You |
+| 5.3 | Set up npm Trusted Publishing on npmjs.com, then drop `NPM_TOKEN` from `release.yml`; add `--ignore-scripts` to the publish step | You, then Claude |
+| 5.4 | Docs pass: README quick start per kind (anime, series, movie, music, music video), resume guide, `docs/recovery.md`, troubleshooting, Fedora/Ubuntu/macOS ffmpeg install notes | Claude |
+| 5.5 | Shell completion (`prestron completion bash|zsh|fish`) | Claude |
+| 5.6 | Release candidates: `1.0.0-rc.1` to npm under the `next` tag, use it for a week on real libraries | You |
+| 5.7 | Tag `v1.0.0` | You |
+
+**Exit criteria**
+
+- [ ] `npm install -g prestron-media-encoder` works on a clean Fedora, Ubuntu and macOS machine
+- [ ] A week of real use on the RC with no data-loss or wrong-output bugs
+- [ ] `v1.0.0` published by the release workflow, not by hand
+
+---
+
+## After 1.0 (not required for completion)
+
+Pick from `AUDIT.md` section 7 and `docs/roadmap.md` by demand:
+
+- Hardware encoders (NVENC, QSV, VAAPI)
+- VMAF-based CRF tuning on top of the existing sample encoder
+- Watch-folder / daemon mode
+- Queue management, scheduling windows, notifications
+- Metadata lookup (TMDB/TVDB, MusicBrainz) and `.nfo` sidecars
+
+---
+
+## Timeline at a glance
+
+| Phase | Effort | Completion after |
+|---|---|---|
+| 0. Land what exists | 1-2 days | ~80% |
+| 1. Real-media validation | 1 week | ~85% |
+| 2. Segment checkpointing | 2-3 weeks | ~92% |
+| 3. Media-kind polish | 1 week | ~95% |
+| 4. Hardening | 3-5 days | ~97% |
+| 5. Release 1.0 | 3-5 days | 100% |
+
+Total: roughly 6-8 weeks of part-time work. Phases 3 and 4 can run in parallel with Phase 2 if they are done on separate branches.
+
+**The critical path is Phase 0.2-0.4 and Phase 1.1 and 1.4**: they need your machine, your media and your eyes. Everything else Claude can drive.
