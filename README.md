@@ -45,8 +45,10 @@
 - **Verified outputs** — every output is checked for resolution, stream counts, chapters,
   duration, and a full decode test before being accepted.
 - **Resumable batches** — progress is journaled in a local SQLite database. `prestron resume`
-  re-queues interrupted or failed files, reusing the options stored with the batch; files that
-  were interrupted mid-encode are encoded again from the start (no mid-file resume).
+  re-queues interrupted or failed files, reusing the options stored with the batch. Video
+  longer than 20 minutes (or with `--resumable`) is encoded in checkpointed segments, so an
+  interrupted file resumes from its last verified segment
+  ([design](docs/segment-resume.md)).
 - **Measured savings** — only reports space saved from real, verified file sizes.
 - **Non-interactive mode** — scriptable with `--yes` and `--dry-run`; `--json` is available on
   `encode --dry-run` and `analyze`.
@@ -210,6 +212,8 @@ prestron profiles
 | `--quiet`               | Only errors and the final summary (`encode`, `resume`)     |
 | `--no-banner`           | Skip the start banner (`encode`, `resume`)                 |
 | `--no-branding`         | Do not embed the "Encoded by PrestonCash" tag (`encode`)   |
+| `--resumable`           | Segment checkpoints for mid-file resume (auto: >20 min)    |
+| `--no-resumable`        | One-pass encode; an interrupted file restarts from zero    |
 | `--no-mouse`            | Disable mouse support (interactive UI)                     |
 | `--verbose`             | Debug output                                               |
 | `--ffmpeg-path <path>`  | Override ffmpeg binary                                     |
@@ -259,9 +263,11 @@ report a bug if you see a different code.
 
 **What happens if I interrupt an encode (Ctrl+C or close the terminal)?**
 
-The partial `.part` file is discarded and the job is marked interrupted in the journal. Run
-`prestron resume [path]` to re-encode it from the beginning (there is no mid-file resume). The
-original is always untouched.
+The job is marked interrupted in the journal; run `prestron resume [path]` to continue. For
+video longer than 20 minutes (or with `--resumable`) the segments already encoded and verified
+are kept and only the rest is encoded, so at most about five minutes of work is lost; other
+files are re-encoded from the beginning. `prestron status` shows the segment progress and an
+ETA. The original is always untouched.
 
 **Can I re-run without re-encoding already-done files?**
 

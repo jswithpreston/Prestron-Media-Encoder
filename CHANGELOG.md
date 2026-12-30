@@ -8,6 +8,14 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## Unreleased
 
+### Added
+
+- Segment-based checkpointing: video longer than 20 minutes (or with `--resumable`) is
+  encoded in keyframe-aligned five-minute segments journaled in a new `job_segments` table
+  (journal migration 3), so an interrupted encode resumes mid-file. `--no-resumable` keeps
+  the one-pass encode; `prestron status` shows segment progress and ETA
+  (`docs/segment-resume.md`).
+
 ### Changed
 
 - Audit wave 1: hardened crash recovery and resume (PID identity checks, state-guarded job

@@ -65,7 +65,8 @@ for future releases. Each item has a clean extension point in the existing code.
 
 - HDR10 static metadata (MaxCLL, MaxFALL) and Dolby Vision RPU are **not re-injected** in v1.
   A warning is shown for HDR sources but color signaling (transfer, primaries, space) is preserved.
-- **No mid-file resume** — interrupted encodes restart from the beginning.
+- **Mid-file resume only for segmented video** — video over 20 minutes (or `--resumable`)
+  resumes from its last verified segment; shorter files, audio and copies restart from zero.
 - **No hardware encoding** — all encoding is CPU-based (libx265 software encoder).
 - **No TMDB/TVDB lookup** — classification uses filename and folder signals only.
 - **Output is MKV only** in v1. MP4 may be added in v2 once subtitle compatibility is validated.
