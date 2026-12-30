@@ -16,6 +16,7 @@ import {
   makeProfilesCommand,
   makeStatusCommand,
   makeVerifyCommand,
+  makeDoctorCommand,
   ExitError,
 } from "../cli/index.js";
 import { getCapabilities } from "../cli/getCapabilities.js";
@@ -59,7 +60,8 @@ ${EXIT_CODES_HELP}`,
     .addCommand(makeStatusCommand())
     .addCommand(makeVerifyCommand())
     .addCommand(makeReportCommand())
-    .addCommand(makeProfilesCommand());
+    .addCommand(makeProfilesCommand())
+    .addCommand(makeDoctorCommand());
 
   program.action(async (pathArg: string, _opts: unknown, command: Command) => {
     const term = detectTerminal();
