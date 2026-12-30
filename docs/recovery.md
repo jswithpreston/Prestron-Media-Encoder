@@ -57,8 +57,14 @@ prestron resume /path/to/directory
 ```
 
 `resume` reads the options stored with the latest batch for that folder (explicit flags
-override them), re-queues interrupted or failed files and skips ones already done. An
-interrupted file is re-encoded from the beginning; there is no mid-file resume. Use
+override them), re-queues interrupted or failed files and skips ones already done.
+
+Video longer than 20 minutes (or any video with `--resumable`) is encoded in checkpointed
+segments of about five minutes under `Prestron-Encoded/.prestron-segments/<job id>/`, so an
+interrupted file resumes from the last verified segment instead of from zero; at most one
+segment of work is lost. `--no-resumable` turns this off, and the choice is stored with the
+batch. Shorter files, audio and stream copies are still re-encoded from the beginning. See
+[segment-resume.md](segment-resume.md) for the design. Use
 `prestron resume --dry-run` to see what would be re-queued without changing anything, and
 `prestron status` for the journal state.
 

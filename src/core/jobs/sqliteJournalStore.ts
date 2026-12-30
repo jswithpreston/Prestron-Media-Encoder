@@ -39,6 +39,7 @@ function loadDatabaseSync(): DatabaseSyncCtor {
 }
 import type { MediaInfo } from "../probe/index.js";
 import {
+  SegmentStateError,
   StateTransitionError,
   type Batch,
   type BatchStatus,
@@ -46,6 +47,9 @@ import {
   type JobState,
   type JournalStore,
   type EncodeHistoryRecord,
+  type JobSegment,
+  type NewJobSegment,
+  type SegmentState,
 } from "./journalStore.js";
 
 // ---------------------------------------------------------------------------
@@ -115,6 +119,23 @@ CREATE TABLE IF NOT EXISTS encode_history (
 CREATE INDEX IF NOT EXISTS idx_encode_history_lookup ON encode_history(source_codec, profile_name);
 `;
 
+/** Segment checkpoints for resumable jobs (docs/segment-resume.md). */
+const MIGRATION_3_SQL = `
+CREATE TABLE IF NOT EXISTS job_segments (
+  job_id      TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  idx         INTEGER NOT NULL CHECK(idx >= 0),
+  start_secs  REAL NOT NULL,
+  end_secs    REAL NOT NULL,
+  state       TEXT NOT NULL CHECK(state IN ('pending','encoding','verified','failed')),
+  part_path   TEXT NOT NULL,
+  size_bytes  INTEGER,
+  fingerprint TEXT NOT NULL,
+  started_at  INTEGER,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (job_id, idx)
+);
+`;
+
 interface Migration {
   version: number;
   /** Runs inside a write transaction; user_version is bumped afterwards. */
@@ -152,6 +173,7 @@ const MIGRATIONS: readonly Migration[] = [
       addColumnIfMissing(db, "jobs", "output_size", "INTEGER");
     },
   },
+  { version: 3, up: (db) => db.exec(MIGRATION_3_SQL) },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
@@ -467,6 +489,95 @@ class SqliteJournalStore implements JournalStore {
     }
   }
 
+  createJobSegments(jobId: string, segments: NewJobSegment[]): JobSegment[] {
+    const now = Date.now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM job_segments WHERE job_id = ?`)
+        .get(jobId) as { n: number };
+      if (existing.n > 0) {
+        throw new Error(`Job ${jobId} already has a segment plan`);
+      }
+      const insert = this.db.prepare(
+        `INSERT INTO job_segments
+           (job_id, idx, start_secs, end_secs, state, part_path, fingerprint, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      );
+      for (const seg of segments) {
+        insert.run(jobId, seg.idx, seg.startSecs, seg.endSecs, seg.partPath, seg.fingerprint, now);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    return this.getJobSegments(jobId);
+  }
+
+  getJobSegments(jobId: string): JobSegment[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM job_segments WHERE job_id = ? ORDER BY idx`)
+      .all(jobId) as Record<string, unknown>[];
+    return rows.map(rowToSegment);
+  }
+
+  transitionSegmentState(
+    jobId: string,
+    idx: number,
+    from: SegmentState,
+    to: SegmentState,
+    updates?: { sizeBytes?: number },
+  ): void {
+    const now = Date.now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(`SELECT state FROM job_segments WHERE job_id = ? AND idx = ?`)
+        .get(jobId, idx) as { state: string } | undefined;
+      if (!row) throw new SegmentStateError(jobId, idx, from, "missing");
+      if (row.state !== from) {
+        throw new SegmentStateError(jobId, idx, from, row.state as SegmentState);
+      }
+      this.db
+        .prepare(
+          `UPDATE job_segments SET state = ?,
+             size_bytes = CASE WHEN ? = 'pending' THEN NULL ELSE COALESCE(?, size_bytes) END,
+             started_at = CASE WHEN ? = 'encoding' THEN ? ELSE started_at END,
+             updated_at = ?
+           WHERE job_id = ? AND idx = ?`,
+        )
+        .run(to, to, updates?.sizeBytes ?? null, to, now, now, jobId, idx);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  resetActiveSegments(jobId: string): number {
+    const info = this.db
+      .prepare(
+        `UPDATE job_segments SET state = 'pending', size_bytes = NULL, updated_at = ?
+         WHERE job_id = ? AND state IN ('encoding','failed')`,
+      )
+      .run(Date.now(), jobId);
+    return Number(info.changes);
+  }
+
+  deleteJobSegments(jobId: string): number {
+    const info = this.db.prepare(`DELETE FROM job_segments WHERE job_id = ?`).run(jobId);
+    return Number(info.changes);
+  }
+
   pragma(name: string): unknown {
     if (!/^[a-z_]+(=[A-Za-z0-9_]+)?$/i.test(name)) throw new Error(`Invalid pragma: ${name}`);
     const row = this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
@@ -641,6 +752,23 @@ function rowToJob(row: Record<string, unknown>): Job {
     ...(typeof pidStart === "string" ? { ffmpegPidStart: pidStart } : {}),
     ...(progressPct != null ? { progressPct: Number(progressPct) } : {}),
     ...(lastProgressAt != null ? { lastProgressAt: Number(lastProgressAt) } : {}),
+  };
+}
+
+function rowToSegment(row: Record<string, unknown>): JobSegment {
+  const size = row["size_bytes"];
+  const startedAt = row["started_at"];
+  return {
+    jobId: String(row["job_id"]),
+    idx: Number(row["idx"]),
+    startSecs: Number(row["start_secs"]),
+    endSecs: Number(row["end_secs"]),
+    state: String(row["state"]) as SegmentState,
+    partPath: String(row["part_path"]),
+    ...(size != null ? { sizeBytes: Number(size) } : {}),
+    fingerprint: String(row["fingerprint"]),
+    ...(startedAt != null ? { startedAt: Number(startedAt) } : {}),
+    updatedAt: Number(row["updated_at"]),
   };
 }
 

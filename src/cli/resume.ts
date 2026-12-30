@@ -49,10 +49,16 @@ export async function inspectResume(
   const wouldRequeue: RequeueEntry[] = [];
   let upToDate = 0;
   for (const j of jobs) {
+    const segs = store.getJobSegments(j.id);
+    const verified = segs.filter((g) => g.state === "verified").length;
+    const checkpoint =
+      verified > 0 && j.state !== "failed" && j.state !== "done"
+        ? ` (resumes mid-file: ${String(verified)}/${String(segs.length)} segments verified)`
+        : "";
     const entry = (reason: string): RequeueEntry => ({
       sourcePath: j.sourcePath,
       state: j.state,
-      reason,
+      reason: reason + checkpoint,
       attempts: j.attempts,
     });
     switch (j.state) {
@@ -135,7 +141,8 @@ export function makeResumeCommand(): Command {
             const so = info.storedOptions;
             console.log(
               `Stored options: kind=${so.kind ?? "auto"} profile=${so.profile} crf=${so.crf === null ? "auto" : String(so.crf)} ` +
-                `preset=${so.preset ?? "auto"} force=${String(so.force)} overwrite=${String(so.overwrite)}`,
+                `preset=${so.preset ?? "auto"} force=${String(so.force)} overwrite=${String(so.overwrite)} ` +
+                `resumable=${so.resumable === null ? "auto" : String(so.resumable)}`,
             );
           }
           for (const r of info.wouldRequeue) {

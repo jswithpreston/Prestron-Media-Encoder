@@ -26,6 +26,11 @@ export interface NormalizedOptions {
   kind: MediaKind | null;
   /** Audio recipe override; null = the kind preset (or config) decides. */
   audio: AudioChoice | null;
+  /**
+   * Segment-based checkpointing (mid-file resume). null = auto: on for video longer
+   * than 20 minutes, off otherwise; never for audio-only or copy plans.
+   */
+  resumable: boolean | null;
 }
 
 export const DEFAULT_OPTIONS: NormalizedOptions = {
@@ -38,6 +43,7 @@ export const DEFAULT_OPTIONS: NormalizedOptions = {
   branding: true,
   kind: null,
   audio: null,
+  resumable: null,
 };
 
 export interface RawOptionFlags {
@@ -51,6 +57,8 @@ export interface RawOptionFlags {
   /** commander's `--no-branding` yields `branding: false`. */
   branding?: boolean | undefined;
   audio?: string | undefined;
+  /** `--resumable` / `--no-resumable`. */
+  resumable?: boolean | undefined;
 }
 
 const PRESET_NAMES: readonly string[] = [...PRESETS];
@@ -110,6 +118,7 @@ export function normalizeOptions(
     branding: raw.branding ?? base.branding,
     kind: raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind,
     audio: isAudioChoice(raw.audio) ? raw.audio : base.audio,
+    resumable: raw.resumable ?? base.resumable,
   };
 }
 
@@ -150,6 +159,7 @@ export function parseStoredOptions(json: string | undefined): NormalizedOptions 
     branding: (o["branding"] ?? o["brandingEnabled"]) !== false,
     kind: typeof o["kind"] === "string" && isMediaKind(o["kind"]) ? o["kind"] : null,
     audio: isAudioChoice(o["audio"]) ? o["audio"] : null,
+    resumable: typeof o["resumable"] === "boolean" ? o["resumable"] : null,
   };
 }
 

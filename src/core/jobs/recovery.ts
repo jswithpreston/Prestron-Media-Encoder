@@ -15,13 +15,20 @@
  * 5. Orphaned .part files belonging to this root are removed. Subtrees whose
  *    root is held by another live instance's lock are skipped. Processes that
  *    are not recorded in the journal are never signalled.
+ * 6. Segment checkpoints (docs/segment-resume.md): kept for jobs that can still
+ *    resume (encoding/verifying/interrupted/pending), with a stale temporary
+ *    segment removed and its row reset; removed for failed, skipped (superseded)
+ *    and done jobs, and segment directories of job ids unknown to the journal.
  */
 
 import { stat, unlink, readdir } from "node:fs/promises";
 import { readdirSync, readlinkSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { rm } from "node:fs/promises";
 import type { Job, JournalStore } from "./journalStore.js";
 import { getForeignLockedRootChecker, getLockHolderPid } from "./instanceLock.js";
+import { removeJobSegments } from "../segments/cleanup.js";
+import { SEGMENTS_DIR_NAME } from "../segments/plan.js";
 import {
   isPidAlive,
   isSignalablePid,
@@ -58,6 +65,10 @@ export interface RecoveryReport {
   jobsExhausted: string[];
   /** Jobs in 'verifying' with a non-empty .part kept for re-verification. */
   verifiablePartials: { jobId: string; partPath: string }[];
+  /** Jobs whose verified segments were kept so the encode resumes mid-file. */
+  resumableJobs: { jobId: string; sourcePath: string; verified: number; total: number }[];
+  /** Segment directories removed (failed/superseded/done/unknown jobs). */
+  segmentDirsRemoved: string[];
 }
 
 export type TerminateOutcome = "gone" | "terminated" | "survived";
@@ -131,6 +142,8 @@ export async function recoverFolder(
     pidsStillRunning: [],
     jobsExhausted: [],
     verifiablePartials: [],
+    resumableJobs: [],
+    segmentDirsRemoved: [],
   };
 
   const jobs = store.getJobsForRoot(rootPath);
@@ -149,6 +162,32 @@ export async function recoverFolder(
     report.jobsRequeued.push(job.sourcePath);
   };
 
+  /** Segment dirs that belong to a kept (resumable) job. */
+  const keptSegmentDirs = new Set<string>();
+
+  const keepSegments = async (job: Job): Promise<void> => {
+    const segs = store.getJobSegments(job.id);
+    if (segs.length === 0) return;
+    for (const s of segs) {
+      keptSegmentDirs.add(dirname(s.partPath));
+      const tmp = `${s.partPath}.part`;
+      knownParts.add(tmp);
+      if (s.state === "encoding" || s.state === "failed") await removePart(tmp);
+    }
+    store.resetActiveSegments(job.id);
+    report.resumableJobs.push({
+      jobId: job.id,
+      sourcePath: job.sourcePath,
+      verified: segs.filter((s) => s.state === "verified").length,
+      total: segs.length,
+    });
+  };
+
+  const dropSegments = async (job: Job): Promise<void> => {
+    if (store.getJobSegments(job.id).length === 0) return;
+    report.segmentDirsRemoved.push(...(await removeJobSegments(store, job.id)));
+  };
+
   for (const job of jobs) {
     const partPath = `${job.outputPath}.part`;
     knownParts.add(partPath);
@@ -157,13 +196,28 @@ export async function recoverFolder(
       case "encoding":
       case "verifying": {
         if (job.ffmpegPid !== undefined) {
-          const identity = verifyFfmpegIdentity(job.ffmpegPid, partPath, job.ffmpegPidStart);
+          let identity = verifyFfmpegIdentity(job.ffmpegPid, partPath, job.ffmpegPidStart);
+          if (identity === "mismatch") {
+            // A segment encode writes inside the job's segment directory instead.
+            const segDir = store.getJobSegments(job.id)[0]?.partPath;
+            if (segDir !== undefined) {
+              identity = verifyFfmpegIdentity(
+                job.ffmpegPid,
+                dirname(segDir) + sep,
+                job.ffmpegPidStart,
+              );
+            }
+          }
           if (identity === "match") {
             const outcome = await terminatePid(job.ffmpegPid);
             if (outcome === "survived") {
-              // Still writing the .part: leave the job and file alone.
+              // Still writing the .part: leave the job and file alone (segments too).
               report.pidsStillRunning.push(job.ffmpegPid);
               protectedParts.add(partPath);
+              for (const s of store.getJobSegments(job.id)) {
+                keptSegmentDirs.add(dirname(s.partPath));
+                protectedParts.add(`${s.partPath}.part`);
+              }
               continue;
             }
             report.orphanedFfmpegPidsTerminated.push(job.ffmpegPid);
@@ -183,22 +237,26 @@ export async function recoverFolder(
           if (size !== null && size > 0) {
             report.verifiablePartials.push({ jobId: job.id, partPath });
             protectedParts.add(partPath);
+            await keepSegments(job);
             requeue(job);
             continue;
           }
         }
         await removePart(partPath);
+        await keepSegments(job);
         requeue(job);
         break;
       }
 
       case "interrupted":
         await removePart(partPath);
+        await keepSegments(job);
         requeue(job);
         break;
 
       case "failed":
         await removePart(partPath);
+        await dropSegments(job);
         if (job.attempts < maxAttempts) {
           requeue(job);
         } else {
@@ -221,26 +279,99 @@ export async function recoverFolder(
           }
         }
         await removePart(partPath);
+        await dropSegments(job);
         break;
       }
 
-      default:
-        // pending / skipped: a leftover .part is not backed by a running job.
+      case "pending":
+        // A leftover .part is not backed by a running job; segments may still resume.
         await removePart(partPath);
+        await keepSegments(job);
+        break;
+
+      default:
+        // skipped (superseded or already done elsewhere): nothing to resume.
+        await removePart(partPath);
+        await dropSegments(job);
         break;
     }
   }
 
+  const minAgeMs = options.orphanMinAgeMs ?? DEFAULT_ORPHAN_MIN_AGE_MS;
   const orphans = await findOrphanedParts(rootPath, {
     knownParts,
     protectedParts: new Set([...protectedParts, ...report.stalePartFilesRemoved]),
-    minAgeMs: options.orphanMinAgeMs ?? DEFAULT_ORPHAN_MIN_AGE_MS,
+    minAgeMs,
   });
   for (const part of orphans) {
     if (await tryUnlink(part)) report.stalePartFilesRemoved.push(part);
   }
+  await cleanOrphanedSegmentDirs(store, rootPath, report, keptSegmentDirs, minAgeMs);
 
   return report;
+}
+
+/**
+ * Remove `.prestron-segments/<id>` directories under this root whose job id is unknown to
+ * the journal (any root) and that are older than minAgeMs. Directories of known jobs are
+ * handled per job above, so a nested folder encoded as its own root is never touched.
+ */
+async function cleanOrphanedSegmentDirs(
+  store: JournalStore,
+  root: string,
+  report: RecoveryReport,
+  kept: Set<string>,
+  minAgeMs: number,
+): Promise<void> {
+  let isForeignLocked: (dir: string) => boolean;
+  try {
+    if (getLockHolderPid(root) !== null) return;
+    isForeignLocked = getForeignLockedRootChecker();
+  } catch {
+    return; // cannot tell: be conservative
+  }
+
+  const visit = async (segRoot: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(segRoot, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const dir = join(segRoot, e.name);
+      if (kept.has(dir) || store.getJob(e.name) !== undefined) continue;
+      try {
+        if (Date.now() - (await stat(dir)).mtimeMs < minAgeMs) continue;
+        await rm(dir, { recursive: true, force: true });
+        report.segmentDirsRemoved.push(dir);
+      } catch {
+        /* best effort */
+      }
+    }
+  };
+
+  const walk = async (dir: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const full = join(dir, e.name);
+      // Another live instance owns this subtree: its checkpoints may be in use.
+      if (isForeignLocked(full)) continue;
+      if (e.name === SEGMENTS_DIR_NAME && basename(dir) === "Prestron-Encoded") {
+        await visit(full);
+      } else if (e.name !== SEGMENTS_DIR_NAME) {
+        await walk(full);
+      }
+    }
+  };
+  await walk(root);
 }
 
 /** Unjournaled .part files younger than this are presumed in use. */
@@ -313,6 +444,8 @@ export async function findOrphanedParts(root: string, ctx: OrphanSweepContext): 
     for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
+        // Segment checkpoints are managed per job (kept for resumable jobs).
+        if (entry.name === SEGMENTS_DIR_NAME) continue;
         // Another instance owns this subtree: its .part files may be live.
         if (isForeignLocked(full)) continue;
         await walk(full, inEncoded || entry.name === "Prestron-Encoded");

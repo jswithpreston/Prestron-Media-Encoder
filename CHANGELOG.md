@@ -21,22 +21,11 @@ configured (`npm run changeset`) so entries can be generated on release.
 - `prestron completion bash|zsh|fish`, generated from the CLI definition.
 - README: install notes for Fedora (RPM Fusion), Ubuntu and macOS, a quick start per media
   kind, a resume guide, configuration and more troubleshooting.
-
-### Changed
-
-- Audit wave 1: hardened crash recovery and resume (PID identity checks, state-guarded job
-  reset), ffmpeg planning, CLI error handling and CI (see `docs/recovery.md`,
-  `docs/architecture.md`).
-- `runSampleEncode` (`/calibrate`) accepts an `AbortSignal` that kills the sample ffmpeg
-  (SIGTERM, then SIGKILL after 2s) so quitting no longer leaves an orphan process.
-- `JournalStore.updateBatchOptions(batchId, optionsJson): boolean` rewrites a batch's
-  `options_json`; it only applies to `active` batches.
-- Integration tests use `describe.skipIf` when ffmpeg/libx265 is missing; set
-  `PRESTRON_REQUIRE_FFMPEG=1` to fail instead. The pty e2e test fails when node-pty is missing
-  and `PRESTRON_REQUIRE_PTY=1` is set, and now typechecks with or without node-pty installed.
-
-### Added
-
+- Segment-based checkpointing: video longer than 20 minutes (or with `--resumable`) is
+  encoded in keyframe-aligned five-minute segments journaled in a new `job_segments` table
+  (journal migration 3), so an interrupted encode resumes mid-file. `--no-resumable` keeps
+  the one-pass encode; `prestron status` shows segment progress and ETA
+  (`docs/segment-resume.md`).
 - Interactive Ink TUI (`prestron` / `pme`): startup screen, guided encode flow, slash commands,
   encoding progress and results screens, mouse support and terminal restoration on every exit path.
 - Non-interactive subcommands: `scan`, `analyze`, `encode`, `resume`, `report`, `profiles`,
@@ -57,6 +46,16 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ### Changed
 
+- Audit wave 1: hardened crash recovery and resume (PID identity checks, state-guarded job
+  reset), ffmpeg planning, CLI error handling and CI (see `docs/recovery.md`,
+  `docs/architecture.md`).
+- `runSampleEncode` (`/calibrate`) accepts an `AbortSignal` that kills the sample ffmpeg
+  (SIGTERM, then SIGKILL after 2s) so quitting no longer leaves an orphan process.
+- `JournalStore.updateBatchOptions(batchId, optionsJson): boolean` rewrites a batch's
+  `options_json`; it only applies to `active` batches.
+- Integration tests use `describe.skipIf` when ffmpeg/libx265 is missing; set
+  `PRESTRON_REQUIRE_FFMPEG=1` to fail instead. The pty e2e test fails when node-pty is missing
+  and `PRESTRON_REQUIRE_PTY=1` is set, and now typechecks with or without node-pty installed.
 - Project-wide audit (see `AUDIT.md`) with fixes in progress: CI/release hardening (least-privilege
   permissions, SHA-pinned actions, Dependabot, tag-on-main and CI checks before publish),
   npm standardised as the package manager (`package-lock.json`), `engines.node` raised to

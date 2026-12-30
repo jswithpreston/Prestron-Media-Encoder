@@ -47,6 +47,34 @@ export interface Job {
   lastProgressAt?: number;
 }
 
+/** State of one video segment of a resumable job. `verified` = encoded, checked and renamed. */
+export type SegmentState = "pending" | "encoding" | "verified" | "failed";
+
+export interface JobSegment {
+  jobId: string;
+  /** 0-based position in the job's segment plan. */
+  idx: number;
+  /** Inclusive start, seconds relative to the source container start. */
+  startSecs: number;
+  /** Exclusive end; for the last segment, the source duration. */
+  endSecs: number;
+  state: SegmentState;
+  /** Final path of the verified segment file (the temporary file is `${partPath}.part`). */
+  partPath: string;
+  sizeBytes?: number;
+  /** Hash of the encode settings and source identity the plan was made for. */
+  fingerprint: string;
+  /** Unix ms when the current/last encode of this segment started. */
+  startedAt?: number;
+  /** Unix ms of the last state change. */
+  updatedAt: number;
+}
+
+export type NewJobSegment = Pick<
+  JobSegment,
+  "idx" | "startSecs" | "endSecs" | "partPath" | "fingerprint"
+>;
+
 export interface EncodeHistoryRecord {
   id?: string;
   sourcePath: string;
@@ -143,6 +171,36 @@ export interface JournalStore {
     >,
   ): void;
 
+  // --- Segment checkpoints (resumable jobs) ---------------------------------
+
+  /**
+   * Store the segment plan of a job (all rows start 'pending'). Refuses to replace an
+   * existing plan: throws if the job already has segments (delete them first).
+   */
+  createJobSegments(jobId: string, segments: NewJobSegment[]): JobSegment[];
+
+  /** Segments of a job ordered by idx (empty when the job is not segmented). */
+  getJobSegments(jobId: string): JobSegment[];
+
+  /**
+   * Atomically move one segment from `from` to `to`. Throws SegmentStateError when the
+   * segment is missing or not in `from`. `sizeBytes` is stored when given; entering
+   * 'encoding' records startedAt.
+   */
+  transitionSegmentState(
+    jobId: string,
+    idx: number,
+    from: SegmentState,
+    to: SegmentState,
+    updates?: { sizeBytes?: number },
+  ): void;
+
+  /** Reset 'encoding' and 'failed' segments of a job to 'pending'. Returns rows changed. */
+  resetActiveSegments(jobId: string): number;
+
+  /** Drop a job's segment plan. Returns rows deleted. */
+  deleteJobSegments(jobId: string): number;
+
   /**
    * Run a raw PRAGMA query and return the result value.
    * Used in tests to verify WAL mode and synchronous=FULL are applied.
@@ -179,5 +237,20 @@ export class StateTransitionError extends Error {
   ) {
     super(`Job ${jobId}: expected state '${expectedState}' but found '${actualState}'`);
     this.name = "StateTransitionError";
+  }
+}
+
+/** Thrown when transitionSegmentState finds the segment missing or not in `from`. */
+export class SegmentStateError extends Error {
+  constructor(
+    public readonly jobId: string,
+    public readonly idx: number,
+    public readonly expectedState: SegmentState,
+    public readonly actualState: SegmentState | "missing",
+  ) {
+    super(
+      `Job ${jobId} segment ${String(idx)}: expected state '${expectedState}' but found '${actualState}'`,
+    );
+    this.name = "SegmentStateError";
   }
 }
