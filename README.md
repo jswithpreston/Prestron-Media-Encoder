@@ -193,6 +193,9 @@ prestron report [path] --format json|csv|text
 
 # List built-in profiles
 prestron profiles
+
+# Check ffmpeg, encoders, journal, permissions and disk space (exit 1 on problems)
+prestron doctor [--json] [--path <dir>]
 ```
 
 ### Flags

@@ -35,6 +35,7 @@ describe("bin argument routing", () => {
         "clean",
         "report",
         "profiles",
+        "doctor",
       ]),
     );
   });
