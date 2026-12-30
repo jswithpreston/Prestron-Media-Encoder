@@ -75,4 +75,35 @@ export function suppressSqliteExperimentalWarning(): void {
   (emitter as unknown as { __sqlite_warning_suppressed?: boolean }).__sqlite_warning_suppressed =
     true;
   emitter.emit = patchedEmit;
+
+  // The emit patch alone is not enough. Ink's exit hook (signal-exit) replaces
+  // process.emit with a wrapper around the *original* emit it captured when it
+  // loaded, so once the TUI is running a later `require("node:sqlite")` reached
+  // stderr anyway (seen on 1.0.0-rc.1). Node raises the warning through the public
+  // process.emitWarning, which nothing else replaces, so filter it there too.
+  const originalEmitWarning = process.emitWarning.bind(process);
+  process.emitWarning = function patchedEmitWarning(
+    warning: string | Error,
+    ...rest: unknown[]
+  ): void {
+    if (isSqliteExperimentalWarning(warning, rest[0])) return;
+    (originalEmitWarning as (w: string | Error, ...r: unknown[]) => void)(warning, ...rest);
+  };
+}
+
+/** True for Node 22's "SQLite is an experimental feature" ExperimentalWarning. */
+export function isSqliteExperimentalWarning(warning: unknown, typeOrOptions: unknown): boolean {
+  const message =
+    typeof warning === "string"
+      ? warning
+      : typeof warning === "object" && warning !== null
+        ? ((warning as { message?: string }).message ?? "")
+        : "";
+  let type: string | undefined;
+  if (typeof typeOrOptions === "string") type = typeOrOptions;
+  else if (typeof typeOrOptions === "object" && typeOrOptions !== null)
+    type = (typeOrOptions as { type?: string }).type;
+  if (type === undefined && typeof warning === "object" && warning !== null)
+    type = (warning as { name?: string }).name;
+  return type === "ExperimentalWarning" && /sqlite/i.test(message);
 }
