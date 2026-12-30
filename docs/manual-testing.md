@@ -137,6 +137,44 @@ This guide covers manual testing scenarios for Prestron Media Encoder on Linux (
 
 ---
 
+## 11. Environment check and kind validation
+
+**Environment check:** run `prestron doctor` (or `npx tsx src/bin/prestron.ts doctor`). It lists
+ffmpeg/ffprobe path and version, the required encoders (libx265, libopus, flac, aac, libmp3lame),
+the journal DB path and whether it is writable, state/data directory permissions, free disk space
+(`--path <dir>` to check another filesystem) and the Node version. Exit code 0 means healthy,
+1 means at least one check failed; every failure prints a fix (on Fedora: enable RPM Fusion, then
+`sudo dnf swap ffmpeg-free ffmpeg --allowerasing`). Use `--json` for a machine-readable report.
+
+**Kind validation:** `scripts/validate-kinds.ts` runs every applicable kind over a folder and
+writes a size, time and verify report.
+
+```sh
+npx tsx scripts/validate-kinds.ts ~/Videos/test-set
+npx tsx scripts/validate-kinds.ts ~/Videos/test-set --kinds anime,movie --out ~/validate-report.md
+npx tsx scripts/validate-kinds.ts ~/Videos/test-set --out-dir /mnt/scratch --force
+```
+
+- Video kinds (anime, series, movie, musicVideo) run on every video file; `music` runs on audio
+  files. `--kinds` limits the set.
+- Outputs go to a new `prestron-validate-XXXXXX/<kind>/...` directory under `--out-dir` (default:
+  the system temp dir), mirroring the source layout. Nothing is ever written next to the originals
+  or overwritten; `--out` / `--out-dir` inside the source folder are refused.
+- The source folder is read-only: a before/after snapshot (size and mtime of every file) is
+  compared and any change is reported and makes the script exit 1.
+- The report (`report.md` and `report.json` in the run dir, or `--out <path>`) has, per file and
+  kind: plan (action, CRF, preset, audio codec), source/output size and ratio, encode time and
+  speed (source seconds per wall-clock second), verify result and warnings, and a stream summary of
+  source and output (video, HDR side data such as mastering display / MaxCLL / Dolby Vision
+  profile, audio, subtitles, chapters, attachments, cover art) with the differences listed.
+- Outputs that fail verification are kept as `.part` files for inspection.
+- `--force` re-encodes sources that are already HEVC/AV1/VP9 (otherwise the plan may copy video).
+- Exit code: 0 all ok, 1 any failure or source change, 2 usage error. Ctrl-C stops after the
+  current step and still writes the report.
+
+Use it for MASTER_PLAN step 1.4: run it over the test set, then open the outputs listed in the
+report and check quality, audio tracks, subtitles, chapters, cover art and tags.
+
 ## Terminal compatibility notes
 
 | Terminal           | Mouse support | Notes                           |
