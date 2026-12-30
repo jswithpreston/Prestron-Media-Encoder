@@ -72,3 +72,17 @@ Options are resolved in this order: flags you pass, then the active batch's stor
 then the folder's remembered options, then `config.toml`, then the kind preset (see
 [configuration.md](configuration.md)). The kind of an active batch cannot be switched; finish
 the batch first.
+
+## Cleaning Up
+
+`prestron clean [path]` previews what it would remove; `--yes` removes it:
+
+- orphan `.part` files under `Prestron-Encoded/` (same safety rules as startup recovery);
+- journal rows whose source file no longer exists;
+- batch records of the folder left with no jobs once those rows are gone. The delete checks
+  for jobs in the same SQL statement, so a batch that still has any job (for example one
+  being encoded) is never removed.
+
+Jobs left in `encoding` / `verifying` are never touched: `prestron resume` recovers them.
+`--rebuild-journal` re-registers existing outputs as done jobs, and `--json` prints the
+result (including `emptyBatches` and `removedBatches`). The folder lock is held for the run.

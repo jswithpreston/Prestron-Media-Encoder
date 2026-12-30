@@ -155,6 +155,10 @@ state IN ('pending','encoding','verified','failed')
 - `prestron status` shows, for the current or interrupted job, `Segments: 4/12 verified`,
   the percentage across segments and an ETA computed from the media seconds per wall-clock
   second of the verified segments.
+- When a resume reuses verified segments, `encode` / `resume` print an informational line
+  `note: <file>: resumed: reused N of M verified segment(s)` (hidden by `--quiet`). With
+  `--json` it is in the `notes` array of the `file_end` event, separate from `warnings`
+  (additive; `schemaVersion` stays 1).
 
 ## Failure modes
 
