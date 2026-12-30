@@ -160,32 +160,41 @@ Goal: the picker and suggestions feel finished.
 
 ## Phase 6: Your checklist (everything only you can do)
 
-Every remaining task from Phases 0-5 that needs your machine, your media, your accounts or
-your decision, in the order to do them. When a step turns up a bug, tell Claude and it goes
-back into the phase it belongs to.
+Every remaining task that needs your machine, your media, your accounts or your decision, in
+order. Before the tag, only three real files are tested; the rest of the media check happens
+during the release-candidate week, because `next` never becomes the default npm version. When
+a step turns up a bug, tell Claude and it goes back into the phase it belongs to.
 
-| #    | Task                                                                                                                                                                                                            | From     |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 6.1  | Merge PR #1 with **Create a merge commit** (not squash). Check PR #2 now targets `main`, then merge it the same way. Wait for the `CI` run on `main` to go green                                                | 0.6      |
-| 6.2  | Try the TUI by hand: `prestron` in a folder, `/kind`, `/profile`, start an encode, press Ctrl-C, answer the prompt, then `prestron resume`                                                                      | 0.4      |
-| 6.3  | Build a private test set (never committed): an anime episode with dual audio and ASS subs, a TV episode, an SDR movie, an HDR10 movie, a Dolby Vision file, a FLAC album, a music video                         | 1.1      |
-| 6.4  | Run `prestron doctor`, then `npm run validate:kinds -- <test folder>`; watch the outputs (quality, audio order, subtitles, chapters, cover art, tags) and send Claude the report plus anything that looks wrong | 1.4      |
-| 6.5  | Start a real movie encode, kill the terminal at about 40%, run `prestron resume`, and check the result plays cleanly across the cut points                                                                      | 2.7      |
-| 6.6  | Decide: should the kind picker open by itself after a scan, or stay a hint plus `/kind`?                                                                                                                        | 3.4      |
-| 6.7  | Decide the LICENSE holder name: `PrestonCash` (LICENSE) or `Munu Preston` (`package.json`). Claude makes them match                                                                                             | 5.1      |
-| 6.8  | GitHub → Settings → Environments: create `npm-publish`, add yourself as required reviewer, allow only `v*.*.*` tags                                                                                             | 5.2      |
-| 6.9  | npmjs.com → package → Settings → Trusted Publisher: GitHub Actions, `jswithpreston` / `Prestron-Media-Encoder`, workflow `release.yml`, environment `npm-publish`                                               | 5.3      |
-| 6.10 | Tag the release candidate: `git checkout main && git pull && git tag v1.0.0-rc.1 && git push origin v1.0.0-rc.1`, then approve the deployment in the Actions tab                                                | 5.6      |
-| 6.11 | Install it where you can: `npm i -g prestron-media-encoder@next` on Fedora (and Ubuntu / macOS if available); use it on real libraries for a week                                                               | 5.6      |
-| 6.12 | Ask Claude to bump to `1.0.0` and remove `NPM_TOKEN` from `release.yml`; delete the `NPM_TOKEN` secret; merge; tag `v1.0.0`                                                                                     | 5.3, 5.7 |
+**Done**
+
+- [x] PR #1 and PR #2 merged to `main`
+- [x] LICENSE holder decided: `Munu Preston` (the "Encoded by PrestonCash" output tag stays)
+
+**Before the tag**
+
+| #   | Task                                                                                                                                                                  | From     |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| 6.1 | Merge PR #11 (HDR10 metadata kept when only the HEVC stream carries it; Ctrl+C in panels; interrupted status) and the LICENSE PR. Wait for `CI` on `main` to go green | 0.6, 5.1 |
+| 6.2 | GitHub → Settings → Environments: create `npm-publish`, add yourself as required reviewer, allow only `v*.*.*` tags. Do this first so the release waits for you       | 5.2      |
+| 6.3 | npmjs.com → package → Settings → Trusted Publisher: GitHub Actions, `jswithpreston` / `Prestron-Media-Encoder`, workflow `release.yml`, environment `npm-publish`     | 5.3      |
+| 6.4 | Real files, three only: a normal movie (stop it at about 40%, run `prestron resume`, check it plays cleanly across the cut), an HDR10 movie, a Dolby Vision file      | 1.4, 2.7 |
+| 6.5 | Tag: `git checkout main && git pull && git tag v1.0.0-rc.1 && git push origin v1.0.0-rc.1`, then approve the deployment in the Actions tab                            | 5.6      |
+
+**During the release-candidate week** (`npm i -g prestron-media-encoder@next`)
+
+| #   | Task                                                                                                                                                      | From     |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| 6.6 | Try the TUI by hand: `/kind`, `/profile`, start an encode, Ctrl-C, answer the prompt, `prestron resume`                                                   | 0.4      |
+| 6.7 | The rest of the media check with `npm run validate:kinds -- <folder>`: an anime episode (dual audio, ASS subs), a TV episode, a music video, a FLAC album | 1.1, 1.4 |
+| 6.8 | Decide: should the kind picker open by itself after a scan, or stay a hint plus `/kind`?                                                                  | 3.4      |
+| 6.9 | Ask Claude to bump to `1.0.0` and remove `NPM_TOKEN` from `release.yml`; delete the `NPM_TOKEN` secret; merge; tag `v1.0.0`                               | 5.3, 5.7 |
 
 **Exit criteria**
 
-- [ ] PR #1 and PR #2 merged, `CI` green on `main`
-- [ ] TUI Ctrl-C then resume works by hand
-- [ ] Every kind validated on real media; bugs found are fixed with regression tests
-- [ ] A real movie survives a kill and resumes to a clean output
-- [ ] `1.0.0-rc.1` published to `next` by the workflow; a week of use with no data-loss or wrong-output bug
+- [ ] PR #11 and the LICENSE PR merged, `CI` green on `main`
+- [ ] Normal movie survives a stop at 40% and resumes to a clean output; HDR10 and Dolby Vision outputs look right
+- [ ] `1.0.0-rc.1` published to `next` by the workflow after your approval
+- [ ] A week of use on every kind with no data-loss or wrong-output bug
 - [ ] `v1.0.0` published to `latest` by the workflow, not by hand
 
 See `docs/releasing.md` for the release details.
