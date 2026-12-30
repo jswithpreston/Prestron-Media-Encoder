@@ -1,6 +1,8 @@
 # Prestron Media Encoder: Master Plan to 1.0
 
-Status at the time of writing (2026-12-30): version `0.1.0-alpha.5`, branch `audit-fixes` (PR #1) open, Linux CI green including real x265 integration tests and the PTY e2e suite. Estimated completion: about 75% of a trustworthy 1.0.
+Status (2026-12-30): every Claude task in Phases 0-5 is built, tested and pushed (PR #1 `audit-fixes`, PR #2 `plan-integration`, both green). Version `1.0.0-rc.1` is ready to tag. **What is left is Phase 6: your checklist.**
+
+Original status when this plan was written: version `0.1.0-alpha.5`, about 75% of a trustworthy 1.0.
 
 This plan replaces nothing: `AUDIT.md` holds the findings and designs, `docs/roadmap.md` holds the longer-term ideas. This file is the order of work, with exit criteria for each phase.
 
@@ -15,22 +17,22 @@ This plan replaces nothing: `AUDIT.md` holds the findings and designs, `docs/roa
 
 **2026-12-30**: Claude-owned tasks of Phases 1-5 built on branch `plan-integration` (PR #2, stacked on PR #1).
 
-| Item                                                                                            | State                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0.1 macOS CI                                                                                    | macOS runner never started on PRs (queued until cancelled); macOS now runs on pushes to `main` only                                         |
-| 0.2 full ffmpeg                                                                                 | Done on the dev machine (ffmpeg 9.0.3 with libx265, libopus, flac, aac, mp3)                                                                |
-| 0.3 real encode                                                                                 | Done by Claude: HEVC 10-bit encode, verify and promote on generated clips                                                                   |
-| 0.4 TUI by hand, 0.6 merge                                                                      | Waiting on you                                                                                                                              |
-| 1.2 `prestron doctor`, 1.3 `validate:kinds`                                                     | Built; naming bug found by 1.3 fixed                                                                                                        |
-| 1.1, 1.4 real test set                                                                          | Waiting on you                                                                                                                              |
-| 2.1-2.6 segment resume                                                                          | Built; verified on ffmpeg 4.4, 8.0 (podman Ubuntu images) and 9; fixed duplicate-frame bug at the first cut; disk check counts the mux peak |
-| 2.7 real movie interrupt test                                                                   | Waiting on you                                                                                                                              |
-| 3.1 actionable kind options, 3.2 folder memory, 3.3 config, 3.5 music folder templates and tags | Built                                                                                                                                       |
-| 3.4 picker auto-open                                                                            | Needs your decision                                                                                                                         |
-| 4.1-4.5 hardening                                                                               | Built                                                                                                                                       |
-| 4.6 coverage                                                                                    | Done: src/cli 90%, src/ui 85% lines; thresholds raised                                                                                      |
-| 5.4 docs, 5.5 completion                                                                        | Built; every command and flag documented; completion suggests `--option` ids per kind                                                       |
-| 5.1-5.3, 5.6-5.7 release                                                                        | Waiting on you (`--ignore-scripts` already added to the publish step)                                                                       |
+| Item                                                                                            | State                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.1 macOS CI                                                                                    | Done: macOS moved to its own advisory workflow (`macos.yml`) so it cannot fail CI or block a release                                                                          |
+| 0.2 full ffmpeg                                                                                 | Done on the dev machine (ffmpeg 9.0.3 with libx265, libopus, flac, aac, mp3)                                                                                                  |
+| 0.3 real encode                                                                                 | Done by Claude: HEVC 10-bit encode, verify and promote on generated clips                                                                                                     |
+| 0.4 TUI by hand, 0.6 merge                                                                      | Waiting on you                                                                                                                                                                |
+| 1.2 `prestron doctor`, 1.3 `validate:kinds`                                                     | Built; naming bug found by 1.3 fixed                                                                                                                                          |
+| 1.1, 1.4 real test set                                                                          | Waiting on you                                                                                                                                                                |
+| 2.1-2.6 segment resume                                                                          | Built; verified on ffmpeg 4.4, 8.0 (podman Ubuntu images) and 9; fixed duplicate-frame bug at the first cut; disk check counts the mux peak                                   |
+| 2.7 real movie interrupt test                                                                   | Waiting on you                                                                                                                                                                |
+| 3.1 actionable kind options, 3.2 folder memory, 3.3 config, 3.5 music folder templates and tags | Built                                                                                                                                                                         |
+| 3.4 picker auto-open                                                                            | Needs your decision                                                                                                                                                           |
+| 4.1-4.5 hardening                                                                               | Built                                                                                                                                                                         |
+| 4.6 coverage                                                                                    | Done: src/cli 90%, src/ui 85% lines; thresholds raised                                                                                                                        |
+| 5.4 docs, 5.5 completion                                                                        | Built; every command and flag documented; completion suggests `--option` ids per kind                                                                                         |
+| 5.1-5.7 release                                                                                 | Claude part done: `-rc` tags publish to `next`, npm 11.5.1+ for Trusted Publishing, `--ignore-scripts`, version `1.0.0-rc.1`, `docs/releasing.md`. Your part moved to Phase 6 |
 
 ---
 
@@ -156,6 +158,40 @@ Goal: the picker and suggestions feel finished.
 
 ---
 
+## Phase 6: Your checklist (everything only you can do)
+
+Every remaining task from Phases 0-5 that needs your machine, your media, your accounts or
+your decision, in the order to do them. When a step turns up a bug, tell Claude and it goes
+back into the phase it belongs to.
+
+| #    | Task                                                                                                                                                                                                            | From     |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| 6.1  | Merge PR #1 with **Create a merge commit** (not squash). Check PR #2 now targets `main`, then merge it the same way. Wait for the `CI` run on `main` to go green                                                | 0.6      |
+| 6.2  | Try the TUI by hand: `prestron` in a folder, `/kind`, `/profile`, start an encode, press Ctrl-C, answer the prompt, then `prestron resume`                                                                      | 0.4      |
+| 6.3  | Build a private test set (never committed): an anime episode with dual audio and ASS subs, a TV episode, an SDR movie, an HDR10 movie, a Dolby Vision file, a FLAC album, a music video                         | 1.1      |
+| 6.4  | Run `prestron doctor`, then `npm run validate:kinds -- <test folder>`; watch the outputs (quality, audio order, subtitles, chapters, cover art, tags) and send Claude the report plus anything that looks wrong | 1.4      |
+| 6.5  | Start a real movie encode, kill the terminal at about 40%, run `prestron resume`, and check the result plays cleanly across the cut points                                                                      | 2.7      |
+| 6.6  | Decide: should the kind picker open by itself after a scan, or stay a hint plus `/kind`?                                                                                                                        | 3.4      |
+| 6.7  | Decide the LICENSE holder name: `PrestonCash` (LICENSE) or `Munu Preston` (`package.json`). Claude makes them match                                                                                             | 5.1      |
+| 6.8  | GitHub → Settings → Environments: create `npm-publish`, add yourself as required reviewer, allow only `v*.*.*` tags                                                                                             | 5.2      |
+| 6.9  | npmjs.com → package → Settings → Trusted Publisher: GitHub Actions, `jswithpreston` / `Prestron-Media-Encoder`, workflow `release.yml`, environment `npm-publish`                                               | 5.3      |
+| 6.10 | Tag the release candidate: `git checkout main && git pull && git tag v1.0.0-rc.1 && git push origin v1.0.0-rc.1`, then approve the deployment in the Actions tab                                                | 5.6      |
+| 6.11 | Install it where you can: `npm i -g prestron-media-encoder@next` on Fedora (and Ubuntu / macOS if available); use it on real libraries for a week                                                               | 5.6      |
+| 6.12 | Ask Claude to bump to `1.0.0` and remove `NPM_TOKEN` from `release.yml`; delete the `NPM_TOKEN` secret; merge; tag `v1.0.0`                                                                                     | 5.3, 5.7 |
+
+**Exit criteria**
+
+- [ ] PR #1 and PR #2 merged, `CI` green on `main`
+- [ ] TUI Ctrl-C then resume works by hand
+- [ ] Every kind validated on real media; bugs found are fixed with regression tests
+- [ ] A real movie survives a kill and resumes to a clean output
+- [ ] `1.0.0-rc.1` published to `next` by the workflow; a week of use with no data-loss or wrong-output bug
+- [ ] `v1.0.0` published to `latest` by the workflow, not by hand
+
+See `docs/releasing.md` for the release details.
+
+---
+
 ## After 1.0 (not required for completion)
 
 Pick from `AUDIT.md` section 7 and `docs/roadmap.md` by demand:
@@ -177,7 +213,8 @@ Pick from `AUDIT.md` section 7 and `docs/roadmap.md` by demand:
 | 2. Segment checkpointing | 2-3 weeks | ~92%             |
 | 3. Media-kind polish     | 1 week    | ~95%             |
 | 4. Hardening             | 3-5 days  | ~97%             |
-| 5. Release 1.0           | 3-5 days  | 100%             |
+| 5. Release 1.0 (Claude)  | 3-5 days  | ~97%             |
+| 6. Your checklist        | 1-2 weeks | 100%             |
 
 Total: roughly 6-8 weeks of part-time work. Phases 3 and 4 can run in parallel with Phase 2 if they are done on separate branches.
 

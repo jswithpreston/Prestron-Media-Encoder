@@ -110,17 +110,24 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
-          # Any hyphenated prerelease suffix (alpha, beta, rc) -> alpha dist-tag;
-          # a clean release (e.g. v0.1.0) -> latest.
-          if echo "${REF_NAME}" | grep -qE -- '-(alpha|beta|rc)'; then
+          # -alpha -> "alpha"; -beta / -rc release candidates -> "next";
+          # a clean release (e.g. v1.0.0) -> "latest".
+          if echo "${REF_NAME}" | grep -qE -- '-alpha'; then
             echo "tag=alpha" >> "$GITHUB_OUTPUT"
+          elif echo "${REF_NAME}" | grep -qE -- '-(beta|rc)'; then
+            echo "tag=next" >> "$GITHUB_OUTPUT"
           else
             echo "tag=latest" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Use npm 11.5.1 or newer (needed for Trusted Publishing)
+        run: |
+          npm install -g "npm@^11.5.1"
+          npm --version
+
       - name: Publish to npm with provenance
         # NPM_TOKEN is kept for now. Once npm Trusted Publishing is configured
-        # for this repository/workflow on npmjs.com (needs npm >= 11.5.1), delete
+        # for this repository/workflow on npmjs.com (npm >= 11.5.1 is installed above), delete
         # the NODE_AUTH_TOKEN line below and the NPM_TOKEN secret; id-token: write
         # is already granted.
         env:

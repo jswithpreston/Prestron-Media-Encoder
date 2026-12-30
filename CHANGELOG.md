@@ -8,6 +8,8 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## Unreleased
 
+## 1.0.0-rc.1
+
 ### Added
 
 - Config file `~/.config/prestron/config.toml` (`$XDG_CONFIG_HOME`, or `PRESTRON_CONFIG`):
