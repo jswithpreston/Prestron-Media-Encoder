@@ -60,6 +60,21 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -n
   exactly one segment. This was checked empirically on ffmpeg 9 with B-frames: the
   concatenated segments have the same frame count and the same PTS list as a whole-file
   encode of a source starting at zero.
+- **Segment 0's cut** is not `-t S_1`. Without `-ss`, ffmpeg puts segment 0's frames on the
+  encoder time base (1/fps) counted from the container start, so when the video starts a
+  fraction of a frame after the container start (AAC priming in Matroska on ffmpeg 4.4-8,
+  MPEG-TS start offsets on every version) all its timestamps are rounded, and the boundary
+  keyframe can land just under `S_1` and be encoded in segments 0 and 1. The decode test
+  then fails on the duplicated timestamp. Before encoding, `probeSegmentOrigin` measures
+  the first video frame on the source (`videoStart`, ffprobe on the first packets) and
+  where ffmpeg puts it in a `-frames:v 1 -f framecrc` pass with the same mapping and fps
+  mode (`firstOut`). Segment 0 uses `-t firstOut + (S_1 - videoStart) - 1 ms`
+  (`seg0DurationUs`), which is the boundary frame's own output time.
+- **Frame-exact check**: every segment's packets are checked against its boundaries (first
+  frame at `firstOut` for segment 0 and at 0 otherwise, last frame more than 2 ms before the
+  next boundary). If a cut is off, or the origin cannot be measured, the job's segments are
+  removed and the file is encoded whole-file with a `not resumable` warning instead of
+  producing a file with a missing or duplicated frame.
 - **HDR10**: the plan's `x265-params` (`hdr10=1`, `hdr10-opt=1`, `repeat-headers=1`,
   `master-display`, `max-cll`) and colour arguments (`-color_primaries`, `-color_trc`,
   `-colorspace`) are passed to every segment, so every segment carries the same SEI and VUI
@@ -86,7 +101,7 @@ ffmpeg ... -protocol_whitelist file -itsoffset <v0> -f concat -i <dir>/list.ffco
 ```
 
 - The list uses relative file names (safe mode stays on) and a `duration` directive per
-  segment (`S_k+1 - S_k`, for segment 0 `S_1 - v0`), so the timeline is exact and does not
+  segment (`S_k+1 - S_k`, for segment 0 `S_1 - videoStart`), so the timeline is exact and does not
   depend on each segment's container duration.
 - `v0` is the start time of segment 0 (the first video timestamp after ffmpeg's usual start
   offset handling). The concat demuxer rebases the first file to zero; `-itsoffset v0` puts
@@ -153,6 +168,7 @@ state IN ('pending','encoding','verified','failed')
 | Source changed (size/mtime)                                | Job superseded, segments deleted, new job                      |
 | Settings changed on resume                                 | Fingerprint mismatch, segments deleted and replanned           |
 | Keyframe probe fails or finds no usable boundary           | Whole-file encode with a warning                               |
+| Video start probe fails, or a segment is not frame-exact   | Segments removed, whole-file encode with a warning             |
 | Final verify fails                                         | Job `failed`, segments removed, retry re-encodes everything    |
 
 Disk: during the mux the segments and the final `.part` coexist, so a resumable job needs

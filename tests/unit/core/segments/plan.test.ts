@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
+  firstFrameFromProbe,
   formatUs,
+  framecrcFirstPtsUs,
   keyframesFromProbe,
   parseSecsToUs,
   planSegments,
+  seg0DurationUs,
   segmentDirFor,
   segmentFileName,
   segmentFingerprint,
@@ -15,6 +18,7 @@ import {
   buildConcatList,
   buildMuxArgs,
   buildSegmentArgs,
+  muxAudioMapArgs,
 } from "../../../../src/core/segments/args.js";
 import { isSegmentDir } from "../../../../src/core/segments/cleanup.js";
 import type { EncodePlan } from "../../../../src/core/policy/planBuilder.js";
@@ -282,5 +286,82 @@ describe("buildMuxArgs", () => {
     expect(args.indexOf("-itsoffset")).toBeLessThan(args.indexOf("concat"));
     expect(args.join(" ")).toContain("-c:a libopus -vbr on -b:a 128k");
     expect(args.join(" ")).toContain("-map 1:s? ");
+  });
+});
+
+describe("segment 0 origin", () => {
+  it("firstFrameFromProbe: smallest pts relative to the container start, discards ignored", () => {
+    const json = {
+      streams: [{ time_base: "1/90000" }],
+      format: { start_time: "1.543444" },
+      packets: [
+        { pts: 141_000, flags: "K__" }, // 1.566667 s
+        { pts: 148_500, flags: "___" },
+        { pts: 133_500, flags: "__D" }, // discarded leading frame
+        { pts: 144_750, flags: "___" },
+      ],
+    };
+    expect(firstFrameFromProbe(json)).toBe(1_566_666 - 1_543_444);
+    // Matroska with AAC priming: container starts 23 ms before the video.
+    expect(
+      firstFrameFromProbe({
+        streams: [{ time_base: "1/1000" }],
+        format: { start_time: "-0.023000" },
+        packets: [{ pts: 0, flags: "K__" }],
+      }),
+    ).toBe(23_000);
+    // Negative pts floor (never later than the frame); result clamps at 0.
+    expect(
+      firstFrameFromProbe({
+        streams: [{ time_base: "1/3" }],
+        format: { start_time: "-1.000000" },
+        packets: [{ pts: -1 }],
+      }),
+    ).toBe(666_666);
+    expect(firstFrameFromProbe({ streams: [{ time_base: "1/1000" }], packets: [] })).toBeNull();
+    expect(firstFrameFromProbe({ packets: [{ pts: 1 }] })).toBeNull();
+    expect(firstFrameFromProbe(null)).toBeNull();
+  });
+
+  it("framecrcFirstPtsUs reads the first frame in the stream time base", () => {
+    const out = [
+      "#software: Lavf62.3.100",
+      "#tb 0: 1/12",
+      "#media_type 0: video",
+      "#dimensions 0: 160x90",
+      "0,          6,          6,        1,    21600, 0x2e3db9e6",
+    ].join("\n");
+    expect(framecrcFirstPtsUs(out)).toBe(500_000);
+    expect(
+      framecrcFirstPtsUs("#tb 0: 1/1000\n0,          0,          0,        1,    1, 0x0\n"),
+    ).toBe(0);
+    expect(framecrcFirstPtsUs("#tb 0: 1/12\n")).toBeNull();
+    expect(framecrcFirstPtsUs("0, 1, 1, 1, 1, 0x0")).toBeNull();
+    expect(framecrcFirstPtsUs("")).toBeNull();
+  });
+
+  it("seg0DurationUs measures the cut from where the first frame lands", () => {
+    // Video 23 ms after the container start, rounded to 0 on the output: cut at 3.000 - 1 ms.
+    expect(seg0DurationUs(3_023_000, 23_000, 0)).toBe(2_999_000);
+    // Video delayed 0.5 s and placed at 0.5 s: same as the container-relative boundary.
+    expect(seg0DurationUs(3_500_000, 500_000, 500_000)).toBe(3_499_000);
+    // Video at 0.3 s rounded up to 1/12 grid (0.333 s).
+    expect(seg0DurationUs(3_300_000, 300_000, 333_333)).toBe(3_332_333);
+    expect(seg0DurationUs(10, 10, 0)).toBe(1);
+  });
+
+  it("buildSegmentArgs uses an explicit -t length when given", () => {
+    const args = buildSegmentArgs(
+      plan,
+      { idx: 0, startUs: 0, endUs: 3_023_000, last: false },
+      "/o",
+      2_999_000,
+    );
+    expect(args[args.indexOf("-t") + 1]).toBe("2.999000");
+    expect(args).not.toContain("-ss");
+  });
+
+  it("muxAudioMapArgs maps all source audio from input 1", () => {
+    expect(muxAudioMapArgs(plan)).toEqual(["-map", "1:a?"]);
   });
 });

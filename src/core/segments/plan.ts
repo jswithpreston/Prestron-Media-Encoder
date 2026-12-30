@@ -84,6 +84,74 @@ export function keyframesFromProbe(json: unknown): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
+/**
+ * First video frame time (µs relative to the container start, floored, never negative) from
+ * `ffprobe -read_intervals %+#N -show_entries packet=pts,flags:stream=time_base:
+ * format=start_time -of json` output: the smallest pts of the first packets (B-frames are
+ * stored out of order), ignoring packets flagged for discard. Null when unknown.
+ */
+export function firstFrameFromProbe(json: unknown): number | null {
+  if (typeof json !== "object" || json === null) return null;
+  const o = json as {
+    packets?: { pts?: unknown; flags?: unknown }[];
+    streams?: { time_base?: unknown }[];
+    format?: { start_time?: unknown };
+  };
+  const tb = parseTimeBase(o.streams?.[0]?.time_base);
+  if (!tb) return null;
+  let min: bigint | null = null;
+  for (const p of o.packets ?? []) {
+    if (typeof p.flags === "string" && p.flags.includes("D")) continue;
+    const pts = typeof p.pts === "number" ? p.pts : Number(p.pts);
+    if (!Number.isInteger(pts)) continue;
+    const v = BigInt(pts);
+    if (min === null || v < min) min = v;
+  }
+  if (min === null) return null;
+  const abs = (min * BigInt(tb[0]) * BigInt(US)) / BigInt(tb[1]);
+  // BigInt division truncates toward zero; floor for negative values.
+  const floored = abs * BigInt(tb[1]) > min * BigInt(tb[0]) * BigInt(US) ? abs - 1n : abs;
+  return Math.max(0, Number(floored) - parseSecsToUs(o.format?.start_time));
+}
+
+/**
+ * Presentation time (µs) of the first output frame in `ffmpeg ... -frames:v 1 -f framecrc -`
+ * output: the first data line of stream 0, in the `#tb 0: num/den` time base. Null when the
+ * output cannot be parsed.
+ */
+export function framecrcFirstPtsUs(text: string): number | null {
+  const tbm = /^#tb 0: (\d+)\/(\d+)\s*$/m.exec(text);
+  if (!tbm) return null;
+  const num = Number(tbm[1]);
+  const den = Number(tbm[2]);
+  if (!(num > 0 && den > 0)) return null;
+  const line = /^0,\s*(-?\d+),/m.exec(text);
+  if (!line) return null;
+  return Math.round((Number(line[1]) * num * US) / den);
+}
+
+/**
+ * Kept below the next boundary by this much when segment 0's `-t` is derived from measured
+ * timestamps, so a 1 µs rounding difference can never pull the boundary keyframe in. Far
+ * below any real frame interval (1 ms = 1000 fps).
+ */
+export const SEG0_CUT_MARGIN_US = 1000;
+
+/**
+ * Output duration (`-t`, µs) of segment 0, which is encoded without -ss.
+ *
+ * ffmpeg puts segment 0's frames on the encoder time base (1/fps) counted from the
+ * container start, so when the video starts a fraction of a frame after the container
+ * start (AAC priming in Matroska, MPEG-TS start offsets) every timestamp is rounded, and a
+ * `-t` measured from the container start (`endUs`) can let the boundary keyframe in as an
+ * extra frame (it is then in segments 0 and 1). Measuring from where the first frame
+ * actually lands on that timeline (`firstOutUs`) avoids that:
+ * `firstOutUs + (endUs - videoStartUs)` is the boundary frame's own output time.
+ */
+export function seg0DurationUs(endUs: number, videoStartUs: number, firstOutUs: number): number {
+  return Math.max(1, firstOutUs + (endUs - videoStartUs) - SEG0_CUT_MARGIN_US);
+}
+
 /** Target cut times (µs) for a file of `durationUs`, one per `targetUs` step. */
 export function targetTimes(durationUs: number, targetUs: number): number[] {
   const out: number[] = [];
@@ -154,7 +222,8 @@ export function segmentFingerprint(
   segmentSecs: number,
 ): string {
   const material = JSON.stringify({
-    v: 1,
+    // v2: segment 0 is cut from measured timestamps (seg0DurationUs).
+    v: 2,
     codec: plan.profile.codec,
     crf: plan.profile.crf,
     preset: plan.profile.preset,

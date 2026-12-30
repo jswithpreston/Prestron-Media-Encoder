@@ -18,6 +18,7 @@ import { buildConcatList, buildMuxArgs, buildSegmentArgs } from "./args.js";
 import { removeJobSegments } from "./cleanup.js";
 import {
   planSegments,
+  seg0DurationUs,
   secsToUs,
   segmentDirFor,
   segmentFileName,
@@ -25,7 +26,14 @@ import {
   targetTimes,
   type SegmentRange,
 } from "./plan.js";
-import { probeKeyframeCandidates, probeStartUs, verifySegment } from "./probe.js";
+import {
+  probeKeyframeCandidates,
+  probeSegmentOrigin,
+  probeStartUs,
+  verifySegment,
+  type SegmentOrigin,
+  type SegmentSpanExpectation,
+} from "./probe.js";
 
 /** Named points where tests inject aborts/crashes ("segment:2:start", "mux:done", ...). */
 export type CheckpointHook = (point: string) => void | Promise<void>;
@@ -62,7 +70,10 @@ export type SegmentedOutcome =
   | { status: "ok"; segments: number; reused: number; warnings: string[] }
   | { status: "aborted" }
   | { status: "failed"; error: string }
-  /** Not segmentable (no usable keyframes, too short): caller falls back to whole-file. */
+  /**
+   * Not segmentable (no usable keyframes, too short, or this ffmpeg/source does not cut
+   * segments frame-exactly): caller falls back to whole-file. Any segments are removed.
+   */
   | { status: "unsupported"; reason: string };
 
 const US = 1_000_000;
@@ -155,6 +166,28 @@ export async function runSegmentedEncode(ctx: SegmentedEncodeContext): Promise<S
   if (!Array.isArray(loaded)) return { status: "unsupported", reason: loaded.unsupported };
   if (aborted()) return { status: "aborted" };
 
+  // Drop the plan and its files, then let the caller encode the whole file instead.
+  const giveUp = async (reason: string): Promise<SegmentedOutcome> => {
+    await removeJobSegments(store, jobId, dir);
+    return { status: "unsupported", reason };
+  };
+
+  let origin: SegmentOrigin;
+  try {
+    origin = await probeSegmentOrigin(
+      ctx.runner,
+      ctx.ffprobePath,
+      ctx.ffmpegPath,
+      plan,
+      ctx.mediaInfo.videoStreamIndex,
+      signal,
+    );
+  } catch (err) {
+    if (aborted()) return { status: "aborted" };
+    return giveUp(`video start time probe failed (${err instanceof Error ? err.message : ""})`);
+  }
+  if (aborted()) return { status: "aborted" };
+
   store.resetActiveSegments(jobId);
   await mkdir(dir, { recursive: true });
 
@@ -197,8 +230,22 @@ export async function runSegmentedEncode(ctx: SegmentedEncodeContext): Promise<S
     await safeUnlink(seg.partPath);
     store.transitionSegmentState(jobId, seg.idx, "pending", "encoding");
 
+    // Segment 0 runs without -ss: its cut is measured from where its first frame lands.
+    // Every segment is then checked frame-exactly against its boundaries.
+    const isFirst = seg.idx === 0;
+    const durationUs =
+      isFirst && !range.last
+        ? seg0DurationUs(range.endUs, origin.videoStartUs, origin.firstOutUs)
+        : undefined;
+    const span: SegmentSpanExpectation = {
+      firstUs: isFirst ? origin.firstOutUs : 0,
+      ...(range.last
+        ? {}
+        : { maxLenUs: range.endUs - (isFirst ? origin.videoStartUs : range.startUs) }),
+    };
+
     const base = doneSecs;
-    const result = await runEncode(buildSegmentArgs(plan, range, tmp), {
+    const result = await runEncode(buildSegmentArgs(plan, range, tmp, durationUs), {
       ffmpegBinary: ctx.ffmpegPath,
       sourceDurationSecs: segSecs,
       signal,
@@ -226,7 +273,13 @@ export async function runSegmentedEncode(ctx: SegmentedEncodeContext): Promise<S
     }
     await ctx.hook?.(`segment:${String(seg.idx)}:encoded`);
 
-    const check = await verifySegment(ctx.runner, ctx.ffprobePath, tmp, segSecs);
+    const check = await verifySegment(ctx.runner, ctx.ffprobePath, tmp, segSecs, span);
+    if (!check.ok && check.timing) {
+      await safeUnlink(tmp);
+      return giveUp(
+        `segment ${String(seg.idx)} was not cut frame-exactly by this ffmpeg (${check.reason ?? "timing"})`,
+      );
+    }
     if (!check.ok) {
       await safeUnlink(tmp);
       store.transitionSegmentState(jobId, seg.idx, "encoding", "failed");
@@ -263,7 +316,7 @@ export async function runSegmentedEncode(ctx: SegmentedEncodeContext): Promise<S
     listPath,
     buildConcatList(
       segments.map((s) => ({ ...rangeOf(s, lastIdx), fileName: segmentFileName(s.idx) })),
-      v0,
+      origin.videoStartUs,
     ),
   );
   await safeUnlink(plan.partFile);

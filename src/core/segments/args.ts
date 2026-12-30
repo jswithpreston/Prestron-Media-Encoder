@@ -13,27 +13,31 @@ const PREFIX = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", 
 /**
  * Video-only encode of one segment: `[-ss start] -i src -map <video> ... [-t len] out`.
  * Segment 0 has no -ss (same start handling as the whole-file encode); the last segment
- * has no -t (encodes to end of file). The output path must be the last argument.
+ * has no -t (encodes to end of file). `durationUs` overrides the -t length (segment 0 uses
+ * seg0DurationUs, measured from where its first frame lands). The output path must be the
+ * last argument.
  */
 export function buildSegmentArgs(
   plan: EncodePlan,
   seg: Pick<SegmentRange, "idx" | "startUs" | "endUs" | "last">,
   outPath: string,
+  durationUs?: number,
 ): string[] {
   const args = [...PREFIX, "-protocol_whitelist", "file"];
   if (seg.idx > 0) args.push("-ss", formatUs(seg.startUs));
   args.push("-i", resolve(plan.sourceFile));
   args.push("-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1");
   args.push(...videoEncodeArgs(plan));
-  if (!seg.last) args.push("-t", formatUs(seg.endUs - seg.startUs));
+  if (!seg.last) args.push("-t", formatUs(durationUs ?? seg.endUs - seg.startUs));
   args.push("-f", "matroska", outPath);
   return args;
 }
 
 /**
  * Concat-demuxer list with relative names (safe mode stays on) and exact durations.
- * `firstStartUs` is segment 0's own start time (v0), subtracted from its duration because
- * the demuxer rebases segment 0 to zero (the mux adds it back with -itsoffset).
+ * `firstStartUs` is where segment 0's first frame is on the source timeline (the video
+ * start relative to the container start), subtracted from its duration because the demuxer
+ * rebases segment 0 to zero (the mux adds its output start back with -itsoffset).
  */
 export function buildConcatList(
   segments: readonly (Pick<SegmentRange, "startUs" | "endUs" | "last"> & { fileName: string })[],
@@ -54,6 +58,14 @@ export function buildConcatList(
 }
 
 /**
+ * `-map` arguments for the source's audio (input 1). Kept separate so a plan-selected audio
+ * track list can replace the blanket `1:a?` mapping in one place.
+ */
+export function muxAudioMapArgs(_plan: EncodePlan): string[] {
+  return ["-map", "1:a?"];
+}
+
+/**
  * Final mux: concatenated video (input 0) + everything else mapped ONCE from the source
  * (input 1) with the same rules as buildArgs. Output is plan.partFile (last argument).
  */
@@ -66,7 +78,7 @@ export function buildMuxArgs(plan: EncodePlan, listPath: string, firstStartUs: n
   args.push("-map", "0:v:0");
   const copyVideo = plan.copyVideoStreams ?? [];
   for (const v of copyVideo) args.push("-map", `1:${String(v.index)}`);
-  args.push("-map", "1:a?");
+  args.push(...muxAudioMapArgs(plan));
   const keptSubs = plan.subtitleActions?.filter((a) => a.action !== "drop");
   if (keptSubs) {
     for (const sub of keptSubs) args.push("-map", `1:${String(sub.sourceIndex)}`);
