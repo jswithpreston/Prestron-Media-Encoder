@@ -14,6 +14,7 @@
 import { basename, resolve } from "node:path";
 import {
   FfprobeOutputSchema,
+  FrameSideDataSchema,
   VideoStreamSchema,
   AudioStreamSchema,
   SubtitleStreamSchema,
@@ -545,6 +546,44 @@ export class ProbeError extends Error {
 }
 
 /**
+ * Side data of the first decoded frame of stream `index`. ffprobe before FFmpeg 7 only lists
+ * HDR10 static metadata on the stream when the container stores it; files that carry it just
+ * in the HEVC SEI messages expose it on the frames. Best effort: returns [] on any error.
+ */
+async function firstFrameSideData(
+  filePath: string,
+  index: number,
+  runner: ProcessRunner,
+  ffprobeBinary: string,
+  timeoutMs: number,
+): Promise<Record<string, unknown>[]> {
+  try {
+    const res = await runner.run(
+      ffprobeBinary,
+      [
+        "-v",
+        "error",
+        ...ffInputGuardArgs(),
+        "-print_format",
+        "json",
+        "-select_streams",
+        String(index),
+        "-read_intervals",
+        "%+#1",
+        "-show_frames",
+        toAbsoluteInput(filePath),
+      ],
+      { timeoutMs },
+    );
+    if (res.exitCode !== 0) return [];
+    const parsed = FrameSideDataSchema.safeParse(JSON.parse(res.stdout));
+    return parsed.success ? (parsed.data.frames[0]?.side_data_list ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Probe a video file using ffprobe.
  *
  * @throws {ProbeError} on timeout, non-zero exit, or invalid JSON.
@@ -725,9 +764,20 @@ export async function probeFile(
   // HDR & Dolby Vision
   const dovi = parseDoviConfig(vs);
   const isDovi = detectDolbyVision(vs) || dovi !== undefined;
-  const masteringDisplay = parseMasteringDisplay(vs);
-  const maxCll = parseContentLightLevel(vs);
-  const isHdr10Plus = detectHdr10Plus(vs);
+  let hdrSource = vs;
+  if (vs.color_transfer === "smpte2084" && parseMasteringDisplay(vs) === undefined) {
+    const frameData = await firstFrameSideData(
+      filePath,
+      vs.index,
+      runner,
+      ffprobeBinary,
+      timeoutMs,
+    );
+    hdrSource = { ...vs, side_data_list: [...(vs.side_data_list ?? []), ...frameData] };
+  }
+  const masteringDisplay = parseMasteringDisplay(hdrSource);
+  const maxCll = parseContentLightLevel(hdrSource);
+  const isHdr10Plus = detectHdr10Plus(hdrSource);
   const isHdrTransfer = vs.color_transfer !== undefined && HDR_TRANSFERS.has(vs.color_transfer);
   const isHdr = isHdrTransfer || isDovi;
   const hdrFormat: "HDR10" | "HLG" | "Dolby Vision" | undefined = isDovi

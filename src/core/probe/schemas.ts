@@ -33,6 +33,13 @@ export const VideoStreamSchema = z.object({
   side_data_list: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 
+/** `ffprobe -show_frames` output, reduced to the side data. */
+export const FrameSideDataSchema = z.object({
+  frames: z.array(
+    z.object({ side_data_list: z.array(z.record(z.string(), z.unknown())).optional() }),
+  ),
+});
+
 export const AudioStreamSchema = z.object({
   index: z.number(),
   codec_type: z.literal("audio"),

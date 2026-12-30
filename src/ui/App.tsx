@@ -97,7 +97,8 @@ function toResults(files: BatchFile[]): FileResult[] {
     outputPath: f.plan?.outputFile ?? "",
     sourceSizeBytes: f.sourceSizeBytes,
     outputSizeBytes: f.outputSizeBytes,
-    state: f.phase === "done" ? "done" : f.phase === "failed" ? "failed" : "skipped",
+    state:
+      f.phase === "done" || f.phase === "failed" || f.phase === "interrupted" ? f.phase : "skipped",
     error: f.error ?? undefined,
   }));
 }
@@ -1066,7 +1067,9 @@ export function App({
 
         case "status":
           appendLog(() => {
-            const pending = batchState.files.filter((f) => f.phase === "pending").length;
+            const pending = batchState.files.filter(
+              (f) => f.phase === "pending" || f.phase === "interrupted",
+            ).length;
             const done = batchState.files.filter((f) => f.phase === "done").length;
             const failed = batchState.files.filter((f) => f.phase === "failed").length;
             const active =
@@ -1460,6 +1463,17 @@ export function App({
       quit();
     }
   }, [isEncoding, quit, idleCtrlCCount]);
+
+  // The prompt is disabled while a panel is open, so Ctrl+C is handled here instead. During an
+  // encode the panel closes first, so that keys for the cancel question cannot reach it.
+  useInput(
+    (input, key) => {
+      if (!key.ctrl || input !== "c") return;
+      if (isEncoding) setActivePanel(null);
+      handleCtrlC();
+    },
+    { isActive: activePanel !== null && !encodeCancelPrompt },
+  );
 
   // Cancel prompt: y confirms (abort, wait, quit); n / Esc / Enter dismisses.
   useInput(

@@ -304,6 +304,16 @@ describe("App: empty folder session", () => {
     r.unmount();
   });
 
+  it("Ctrl+C also works while a panel is open", async () => {
+    const r = await start();
+    r.kb.write("/kind\r");
+    await waitForFrame(r.lastFrame, (f) => f.includes("What are you encoding?"));
+    await tick(200);
+    await r.kb.press(KEY.ctrlC);
+    await waitForFrame(r.lastFrame, (f) => f.includes("Ctrl+C again"));
+    r.unmount();
+  });
+
   it("Ctrl+C once at idle warns, twice quits", async () => {
     const r = await start();
     vi.mocked(terminal.restoreTerminal).mockClear();

@@ -10,6 +10,13 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## 1.0.0-rc.1
 
+### Fixed
+
+- HDR10 mastering display and MaxCLL are kept when the source stores them only in the HEVC
+  stream and ffprobe does not list them on the stream (seen with FFmpeg 6.1).
+- Ctrl+C works while a panel (file list, encode confirmation, kind, profile, settings) is open.
+- A file stopped with Ctrl+C is shown as interrupted, with how to resume it, instead of skipped.
+
 ### Added
 
 - Config file `~/.config/prestron/config.toml` (`$XDG_CONFIG_HOME`, or `PRESTRON_CONFIG`):
