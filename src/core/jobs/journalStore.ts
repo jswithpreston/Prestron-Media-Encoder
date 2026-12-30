@@ -146,6 +146,17 @@ export interface JournalStore {
    */
   deleteJob?(id: string): boolean;
 
+  /** Every batch recorded for a root path, oldest first. Optional capability. */
+  getBatchesForRoot?(rootPath: string): Batch[];
+
+  /**
+   * Delete a batch only when it has no jobs at all (used by `prestron clean` after it
+   * removes stale rows). The "no jobs" check and the delete are one statement, so a
+   * batch that still has jobs (e.g. an active batch mid-encode) is never removed.
+   * Returns true when a row was removed. Optional capability.
+   */
+  deleteBatchIfEmpty?(id: string): boolean;
+
   /** Persist encode progress for resume/ETA display. Optional capability. */
   updateJobProgress?(id: string, progressPct: number, at?: number): void;
 

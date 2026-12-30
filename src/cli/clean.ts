@@ -5,7 +5,9 @@
  * - orphan `.part` files under Prestron-Encoded folders, using the same safety
  *   rules as startup recovery (journal-known parts of idle jobs; unknown parts
  *   only when old, not held open, and not inside another instance's locked tree);
- * - stale journal rows whose source file no longer exists.
+ * - stale journal rows whose source file no longer exists;
+ * - batch records left with no jobs once those rows are gone (a batch that still
+ *   has any job, e.g. one mid-encode, is never removed).
  *
  * Jobs left in encoding/verifying are never touched: `prestron resume` recovers
  * them. The folder's instance lock is held for the whole run.
@@ -15,7 +17,7 @@ import { Command } from "commander";
 import { resolve } from "node:path";
 import { stat, unlink } from "node:fs/promises";
 import { openJournalStore } from "../core/jobs/journalDb.js";
-import type { JournalStore, JobState } from "../core/jobs/journalStore.js";
+import type { BatchStatus, JournalStore, JobState } from "../core/jobs/journalStore.js";
 import { acquireInstanceLock } from "../core/jobs/instanceLock.js";
 import { DEFAULT_ORPHAN_MIN_AGE_MS, findOrphanedParts } from "../core/jobs/recovery.js";
 import {
@@ -31,6 +33,8 @@ export interface CleanPlan {
   rootPath: string;
   orphanParts: { path: string; sizeBytes: number }[];
   staleJobs: { id: string; sourcePath: string; state: JobState }[];
+  /** Batches of this folder that have no jobs left once the stale rows are removed. */
+  emptyBatches: { id: string; status: BatchStatus; createdAt: number }[];
   /** Jobs left mid-encode; their .part files are kept for `prestron resume`. */
   activeJobsKept: string[];
 }
@@ -39,6 +43,8 @@ export interface CleanResult extends CleanPlan {
   dryRun: boolean;
   removedParts: string[];
   removedJobs: string[];
+  /** Ids of the empty batches deleted. */
+  removedBatches: string[];
   errors: { path: string; error: string }[];
   rebuild: JournalRebuildResult | null;
 }
@@ -91,6 +97,14 @@ export async function planClean(
     protectedParts,
     minAgeMs: options.orphanMinAgeMs ?? DEFAULT_ORPHAN_MIN_AGE_MS,
   });
+  // A batch is listed only when every one of its jobs is a stale row (or it has none).
+  // Jobs in encoding/verifying are never stale, so their batches are never listed.
+  const staleIds = new Set(staleJobs.map((j) => j.id));
+  const keptByBatch = new Set(jobs.filter((j) => !staleIds.has(j.id)).map((j) => j.batchId));
+  const emptyBatches: CleanPlan["emptyBatches"] = (store.getBatchesForRoot?.(rootPath) ?? [])
+    .filter((b) => !keptByBatch.has(b.id))
+    .map((b) => ({ id: b.id, status: b.status, createdAt: b.createdAt }));
+
   const orphanParts: CleanPlan["orphanParts"] = [];
   for (const path of parts) {
     try {
@@ -99,7 +113,7 @@ export async function planClean(
       /* vanished meanwhile */
     }
   }
-  return { rootPath, orphanParts, staleJobs, activeJobsKept };
+  return { rootPath, orphanParts, staleJobs, emptyBatches, activeJobsKept };
 }
 
 /** Plan and, when `apply` is set, delete. The caller must hold the folder lock. */
@@ -115,6 +129,7 @@ export async function runClean(
     dryRun: !apply,
     removedParts: [],
     removedJobs: [],
+    removedBatches: [],
     errors: [],
     rebuild: null,
   };
@@ -132,6 +147,15 @@ export async function runClean(
     } else {
       for (const job of plan.staleJobs) {
         if (store.deleteJob?.(job.id) === true) result.removedJobs.push(job.sourcePath);
+      }
+    }
+    // After the stale rows: deleteBatchIfEmpty re-checks in SQL, so a batch whose
+    // stale row could not be removed (or that gained a job) is kept.
+    if (plan.emptyBatches.length > 0 && store.deleteBatchIfEmpty === undefined) {
+      result.errors.push({ path: rootPath, error: "journal backend cannot delete batches" });
+    } else {
+      for (const b of plan.emptyBatches) {
+        if (store.deleteBatchIfEmpty?.(b.id) === true) result.removedBatches.push(b.id);
       }
     }
   }
@@ -154,6 +178,13 @@ export function formatClean(r: CleanResult): string {
   const jobCount = r.dryRun ? r.staleJobs.length : r.removedJobs.length;
   lines.push(`${verb} ${String(jobCount)} stale journal row(s) (source no longer exists)`);
   for (const j of r.staleJobs) lines.push(`  [${j.state}] ${j.sourcePath}`);
+  if (r.emptyBatches.length > 0) {
+    const batchCount = r.dryRun ? r.emptyBatches.length : r.removedBatches.length;
+    lines.push(`${verb} ${String(batchCount)} empty batch record(s) (no jobs left)`);
+    for (const b of r.emptyBatches) {
+      lines.push(`  [${b.status}] ${b.id} (created ${new Date(b.createdAt).toISOString()})`);
+    }
+  }
   if (r.activeJobsKept.length > 0) {
     lines.push(
       `Kept ${String(r.activeJobsKept.length)} interrupted job(s); run "prestron resume" to recover them.`,
@@ -169,6 +200,7 @@ export function formatClean(r: CleanResult): string {
   const nothing =
     r.orphanParts.length === 0 &&
     r.staleJobs.length === 0 &&
+    r.emptyBatches.length === 0 &&
     (r.rebuild?.rebuilt.length ?? 0) === 0;
   if (r.dryRun && !nothing) lines.push(`Preview only. Re-run with --yes to apply.`);
   return lines.join("\n");
@@ -177,7 +209,7 @@ export function formatClean(r: CleanResult): string {
 export function makeCleanCommand(): Command {
   return new Command("clean")
     .argument("[path]", "Directory to clean", ".")
-    .description("Preview or remove orphan .part files and stale journal rows")
+    .description("Preview or remove orphan .part files, stale journal rows and empty batches")
     .option("--dry-run", "Preview only (the default)")
     .option("-y, --yes", "Delete what the preview lists")
     .option("--json", "Output JSON")

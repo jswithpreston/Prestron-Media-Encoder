@@ -182,3 +182,86 @@ describe("clean command", () => {
     });
   });
 });
+
+describe("empty batches", () => {
+  function newBatch(rootPath: string, status: "active" | "done" = "done") {
+    return store.createBatch({ rootPath, createdAt: 2, status, optionsJson: "{}" });
+  }
+  function jobIn(batchId: string, name: string, state: JobState) {
+    return store.createJob({
+      batchId,
+      sourcePath: join(root, name),
+      sourceSize: 1,
+      sourceMtimeMs: 1,
+      outputPath: join(encoded, name),
+      state,
+      planJson: "{}",
+      attempts: 0,
+    });
+  }
+
+  it("lists batches left empty by stale-row cleanup in the preview and deletes them with apply", async () => {
+    const b = newBatch(root);
+    const gone = jobIn(b.id, "gone.mkv", "done"); // source missing -> stale
+    const preview = await runClean(store, root);
+    expect(preview.emptyBatches).toEqual([{ id: b.id, status: "done", createdAt: 2 }]);
+    expect(preview.removedBatches).toEqual([]);
+    expect(store.getBatch(b.id)).toBeDefined();
+    expect(formatClean(preview)).toContain("Would remove 1 empty batch record(s)");
+
+    const applied = await runClean(store, root, { apply: true });
+    expect(applied.removedJobs).toEqual([gone.sourcePath]);
+    expect(applied.removedBatches).toEqual([b.id]);
+    expect(store.getBatch(b.id)).toBeUndefined();
+    expect(formatClean(applied)).toContain("Removed 1 empty batch record(s)");
+  });
+
+  it("removes a batch that never had jobs", async () => {
+    const b = newBatch(root, "active");
+    const r = await runClean(store, root, { apply: true });
+    expect(r.removedBatches).toEqual([b.id]);
+    expect(store.getBatch(b.id)).toBeUndefined();
+  });
+
+  it("keeps batches that still have a kept job, and an active batch mid-encode", async () => {
+    await writeFile(join(root, "kept.mkv"), "src");
+    const mixed = newBatch(root);
+    jobIn(mixed.id, "kept.mkv", "done");
+    jobIn(mixed.id, "gone.mkv", "failed");
+    const active = newBatch(root, "active");
+    const running = jobIn(active.id, "running.mkv", "pending"); // source missing too
+    store.transitionJobState(running.id, "pending", "encoding");
+
+    const r = await runClean(store, root, { apply: true });
+    expect(r.emptyBatches).toEqual([]);
+    expect(r.removedBatches).toEqual([]);
+    expect(store.getBatch(mixed.id)).toBeDefined();
+    expect(store.getBatch(active.id)).toBeDefined();
+    expect(store.getJob(running.id)?.state).toBe("encoding");
+    expect(formatClean(r)).not.toContain("empty batch");
+  });
+
+  it("deleteBatchIfEmpty refuses a batch that has any job", () => {
+    const active = newBatch(root, "active");
+    jobIn(active.id, "x.mkv", "pending");
+    expect(store.deleteBatchIfEmpty?.(active.id)).toBe(false);
+    expect(store.getBatch(active.id)).toBeDefined();
+  });
+
+  it("keeps the batch when its stale row could not be deleted", async () => {
+    const b = newBatch(root);
+    jobIn(b.id, "gone.mkv", "done");
+    vi.spyOn(store, "deleteJob").mockReturnValue(false);
+    const r = await runClean(store, root, { apply: true });
+    expect(r.emptyBatches.map((x) => x.id)).toEqual([b.id]);
+    expect(r.removedBatches).toEqual([]);
+    expect(store.getBatch(b.id)).toBeDefined();
+  });
+
+  it("ignores batches of other folders", async () => {
+    const other = newBatch(join(base, "elsewhere"));
+    const r = await runClean(store, root, { apply: true });
+    expect(r.emptyBatches).toEqual([]);
+    expect(store.getBatch(other.id)).toBeDefined();
+  });
+});

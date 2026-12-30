@@ -59,8 +59,9 @@
   interrupted file resumes from its last verified segment
   ([design](docs/segment-resume.md)).
 - **Measured savings** — only reports space saved from real, verified file sizes.
-- **Non-interactive mode** — scriptable with `--yes` and `--dry-run`; `--json` is available on
-  `encode --dry-run` and `analyze`.
+- **Non-interactive mode** — scriptable with `--yes` and `--dry-run`; `--json` gives JSON
+  from `analyze`, `status`, `verify`, `doctor`, `clean`, `kinds`, `profiles` and dry runs, and
+  NDJSON progress events from `encode` / `resume` runs.
 - **Branding** — adds `Encoded by PrestonCash` to output metadata (disable with `--no-branding` where supported).
 
 ---
@@ -289,10 +290,14 @@ prestron resume ~/Videos/Anime/Frieren            # finish the batch
 ```
 
 - `resume` reuses the options stored with the batch (kind, kind options, profile, CRF, preset,
-  ...). Flags you
-  pass override them, except that the kind of an active batch cannot be switched mid-batch.
-- Done files are skipped. Interrupted or failed files are re-queued; a file that was cut off
-  mid-encode starts again from the beginning (there is no mid-file resume yet).
+  audio recipe, resumable, ...). It accepts the same encoding flags as `encode` (`--option`,
+  `--audio`, `--resumable` / `--no-resumable`, `--crf`, ...); flags you pass override the
+  stored ones, except that the kind of an active batch cannot be switched mid-batch.
+- Done files are skipped. Interrupted or failed files are re-queued. Video longer than 20
+  minutes (or any video with `--resumable`) is encoded in checkpointed segments of about five
+  minutes, so a file cut off mid-encode continues from its last verified segment; the output
+  then shows `note: <file>: resumed: reused N of M verified segment(s)`. Other files start
+  again from the beginning. See [docs/segment-resume.md](docs/segment-resume.md).
 - `prestron encode <path> --yes` on the same folder also continues the batch.
 - In the TUI, a folder with unfinished jobs says so on startup; use `/resume`.
 - Exit code 5 means the run was interrupted before every file finished: run `resume`.
@@ -364,7 +369,10 @@ prestron completion fish > ~/.config/fish/completions/prestron.fish
 ```
 
 The scripts are generated from the CLI itself: commands, flags, `--kind` / `--profile` /
-`--preset` / `--audio` values and config keys all complete. Regenerate them after upgrading.
+`--preset` / `--audio` / `--format` values, `--option` kind option ids and config keys all
+complete. In bash and zsh, `--option` offers only the ids of the kind given earlier on the
+line (`--kind music --option <Tab>`); otherwise it lists every kind's ids. Regenerate the
+scripts after upgrading.
 
 ---
 
@@ -386,32 +394,45 @@ prestron encode [path] --yes --profile anime --crf 19 --preset medium
 # Preview what would run — no encoding
 prestron encode [path] --dry-run
 
-# Scan a folder
-prestron scan [path]
+# Encode with a kind preset and kind options (see "prestron kinds")
+prestron encode [path] --kind movie --option crf-18 --option subs-eng --yes
+
+# Machine-readable progress: NDJSON events on stdout, logs on stderr
+prestron encode [path] --yes --json
+
+# Scan a folder (--kind music lists audio files instead of video)
+prestron scan [path] [--kind music]
 
 # Analyze files (show plan + reasons)
 prestron analyze [path] --json
 
-# Re-verify outputs in Prestron-Encoded/ against their sources
-prestron verify [path]
+# Re-verify outputs in Prestron-Encoded/ against their sources (exit 1 if any fail)
+prestron verify <path> [--json]
 
-# Show the journal status for a folder (read-only)
-prestron status [path]
+# Show the journal status for a folder (read-only; segment progress and ETA)
+prestron status [path] [--json] [--db <path>]
 
 # Resume an interrupted batch (uses the options stored with the batch; flags override)
 prestron resume [path]
+prestron resume [path] --dry-run                 # what would be re-queued
+prestron resume [path] --no-resumable            # finish remaining files in one pass
+prestron resume [path] --option no-commentary --audio aac   # override stored options
 
 # Show a batch report
-prestron report [path] --format json|csv|text
+prestron report [path] --format json|csv|text [--output <file>]
 
 # List built-in profiles
-prestron profiles
+prestron profiles [--json]
+
+# List media kinds, their defaults and the option ids accepted by --option
+prestron kinds [--json]
 
 # Check ffmpeg, encoders, journal, permissions and disk space (exit 1 on problems)
 prestron doctor [--json] [--path <dir>]
 
-# Preview (default) or remove orphan .part files and stale journal rows
-prestron clean [path] [--yes] [--json] [--rebuild-journal]
+# Preview (default) or remove orphan .part files, stale journal rows (source gone) and
+# batch records left with no jobs; --yes deletes what the preview lists
+prestron clean [path] [--yes] [--json] [--rebuild-journal] [--db <path>]
 
 # Settings file (see Configuration)
 prestron config get|set|unset|edit|path|list
@@ -434,13 +455,19 @@ prestron completion bash|zsh|fish
 | `--naming-template <t>` | Output file naming template                                |
 | `--overwrite`           | Re-encode even if a verified output already exists         |
 | `--force`               | Encode even if source is already HEVC/AV1/VP9              |
-| `--dry-run`             | Print plan and ffmpeg args without encoding                |
-| `--json`                | Structured JSON output (`encode --dry-run`, `analyze`)     |
+| `--dry-run`             | Preview only (`encode`, `resume`, `clean`)                 |
+| `--json`                | JSON output; NDJSON events for `encode` / `resume` runs    |
 | `--quiet`               | Only errors and the final summary (`encode`, `resume`)     |
 | `--no-banner`           | Skip the start banner (`encode`, `resume`)                 |
 | `--no-branding`         | Do not embed the "Encoded by PrestonCash" tag (`encode`)   |
 | `--resumable`           | Segment checkpoints for mid-file resume (auto: >20 min)    |
 | `--no-resumable`        | One-pass encode; an interrupted file restarts from zero    |
+| `--detail` / `--deep`   | `analyze`: per-stream breakdown / interlace analysis       |
+| `--db <path>`           | Custom journal DB (`status`, `clean`, `report`, `doctor`)  |
+| `--path <dir>`          | `doctor`: folder whose free disk space is reported         |
+| `--rebuild-journal`     | `clean`: re-register existing outputs as done jobs         |
+| `--format <f>`          | `report`: `text` \| `json` \| `csv`                        |
+| `--output <file>`       | `report`: write to a file instead of stdout                |
 | `--no-mouse`            | Disable mouse support (interactive UI)                     |
 | `--verbose`             | Debug output                                               |
 | `--ffmpeg-path <path>`  | Override ffmpeg binary                                     |
@@ -462,7 +489,9 @@ command accepts. Flags marked _Planned_ are documented for the roadmap and are n
 | 3    | Missing or incompatible FFmpeg          |
 | 4    | Insufficient disk space                 |
 | 5    | Interrupted before all files finished   |
+| 129  | Terminated by SIGHUP                    |
 | 130  | Interrupted by Ctrl+C                   |
+| 143  | Terminated by SIGTERM                   |
 
 ---
 
