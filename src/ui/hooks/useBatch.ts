@@ -21,6 +21,7 @@ import { probeBatch } from "../../core/probe/batchProbe.js";
 import { type EncodePlan } from "../../core/policy/planBuilder.js";
 import { openJournalStore } from "../../core/jobs/journalDb.js";
 import { scanOptionsForKind } from "../../cli/kinds.js";
+import type { AudioChoice } from "../../cli/config.js";
 import type { MediaKind } from "../../core/media/kind.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 import type { EncodeProgress } from "../../core/ffmpeg/progressParser.js";
@@ -80,6 +81,8 @@ export interface BatchState {
 
 export interface BatchOptions {
   kind?: MediaKind | null | undefined;
+  /** Audio recipe override (e.g. remembered for the folder); null = kind/config decides. */
+  audio?: AudioChoice | null | undefined;
   profile?: ProfileName | undefined;
   crfOverride?: number | undefined;
   presetOverride?: string | undefined;
@@ -126,6 +129,7 @@ function toNormalized(o: BatchOptions, profileOverride?: ProfileName): Normalize
     namingTemplate: null,
     branding: o.brandingEnabled !== false,
     kind: o.kind ?? null,
+    audio: o.audio ?? null,
   };
 }
 
@@ -227,7 +231,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
         let scanResult = await scanDirectory(rootDir, scanOptionsForKind(scanKind));
         // No kind chosen yet and no video files: a music folder, so look for audio files instead.
         if (scanKind === null && scanResult.files.length === 0) {
-          const audioScan = await scanDirectory(rootDir, { mediaClass: "audio" });
+          const audioScan = await scanDirectory(rootDir, scanOptionsForKind("music"));
           if (audioScan.files.length > 0) scanResult = audioScan;
         }
 

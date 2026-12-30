@@ -13,4 +13,6 @@ export { makeStatusCommand } from "./status.js";
 export { makeVerifyCommand } from "./verify.js";
 export { makeCleanCommand } from "./clean.js";
 export { makeDoctorCommand } from "./doctor.js";
+export { makeConfigCommand } from "./configCommand.js";
+export { makeCompletionCommand } from "./completion.js";
 export { ExitError } from "./errors.js";

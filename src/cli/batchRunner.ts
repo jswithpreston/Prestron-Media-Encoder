@@ -30,7 +30,7 @@ import type { ProcessRunner, FfmpegCapabilities } from "../core/ffmpeg/capabilit
 import type { EncodeProgress } from "../core/ffmpeg/progressParser.js";
 import { registerCleanup, unregisterCleanup } from "../platform/signals.js";
 import { promoteFile } from "./promote.js";
-import { applyKindToOptions } from "./kinds.js";
+import { applyKindToOptions, resolveAudioRecipe } from "./kinds.js";
 import { serializeOptions, type NormalizedOptions } from "./batchOptions.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
 
@@ -59,6 +59,7 @@ export function buildFilePlan(
     mediaInfo,
   });
   const eff = applyKindToOptions(opts);
+  const audioOverride = resolveAudioRecipe(eff);
   return buildPlan(mediaInfo, classification, caps, {
     ...(eff.profile !== "auto" ? { profileOverride: eff.profile } : {}),
     ...(eff.crf !== null ? { crfOverride: eff.crf } : {}),
@@ -66,6 +67,7 @@ export function buildFilePlan(
     ...(eff.force ? { force: true } : {}),
     ...(eff.namingTemplate !== null ? { namingTemplate: eff.namingTemplate } : {}),
     ...(eff.kind !== null ? { kind: eff.kind } : {}),
+    ...(audioOverride !== undefined ? { audioOverride } : {}),
     brandingEnabled: eff.branding,
     dryRun,
     episode: scanned.episode,
