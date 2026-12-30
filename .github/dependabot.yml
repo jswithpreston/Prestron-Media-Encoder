@@ -12,6 +12,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    ignore:
+      # typescript-eslint supports TypeScript < 6.1; move together when it does.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
+      # Match engines (Node >= 22.13): only take 22.x type definitions.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-dependencies:
         dependency-type: "development"
