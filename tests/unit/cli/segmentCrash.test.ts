@@ -287,7 +287,7 @@ describe("a clean segmented run", () => {
     expect(s.results[0]?.status).toBe("done");
     expect(points).toEqual(TRANSITIONS);
     expect(calls).toEqual({ segments: [0, 1, 2], mux: 1, whole: 0 });
-    expect(await segDirsLeft()).toEqual([]);
+    expect(await exists(join(root, "Prestron-Encoded", ".prestron-segments"))).toBe(false);
     const job = store.findJobBySourcePath(join(root, "Movie.mkv"));
     expect(store.getJobSegments(job?.id ?? "")).toEqual([]);
     expect(await exists(join(root, "Prestron-Encoded", "Movie.mkv"))).toBe(true);

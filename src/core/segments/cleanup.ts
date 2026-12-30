@@ -3,7 +3,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, rmdir } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { JournalStore } from "../jobs/journalStore.js";
 import { SEGMENTS_DIR_NAME } from "./plan.js";
@@ -36,6 +36,11 @@ export async function removeJobSegments(
       removed.push(dir);
     } catch {
       /* best effort */
+    }
+    try {
+      await rmdir(dirname(dir)); // the shared .prestron-segments dir, only when now empty
+    } catch {
+      /* not empty or already gone */
     }
   }
   store.deleteJobSegments(jobId);
