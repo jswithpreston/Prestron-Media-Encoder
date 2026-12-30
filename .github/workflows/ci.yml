@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: ["main", "feat/**", "fix/**", "chore/**"]
+  # Every PR, including stacked PRs whose base is another feature branch.
   pull_request:
-    branches: ["main"]
 
 # Least privilege: jobs only need to read the repository.
 permissions:
@@ -22,19 +22,11 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # ubuntu-latest (Node 22, 24) and ubuntu-22.04 (FFmpeg 4.4 from apt) always run.
+      # macOS runs only on pushes: on PRs its runner sat in the queue until GitHub
+      # cancelled it, which left every PR without a green check.
       matrix:
-        include:
-          # Primary: ubuntu-latest, Node 22 and 24
-          - os: ubuntu-latest
-            node-version: "22"
-          - os: ubuntu-latest
-            node-version: "24"
-          # Cover FFmpeg 4.4 from apt on Ubuntu 22.04
-          - os: ubuntu-22.04
-            node-version: "22"
-          # Secondary: macOS
-          - os: macos-latest
-            node-version: "22"
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-latest","node-version":"22"},{"os":"ubuntu-latest","node-version":"24"},{"os":"ubuntu-22.04","node-version":"22"}]' || '[{"os":"ubuntu-latest","node-version":"22"},{"os":"ubuntu-latest","node-version":"24"},{"os":"ubuntu-22.04","node-version":"22"},{"os":"macos-latest","node-version":"22"}]') }}
 
     steps:
       - name: Checkout
