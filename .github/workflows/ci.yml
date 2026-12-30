@@ -22,11 +22,14 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      # ubuntu-latest (Node 22, 24) and ubuntu-22.04 (FFmpeg 4.4 from apt) always run.
-      # macOS runs only on pushes: on PRs its runner sat in the queue until GitHub
-      # cancelled it, which left every PR without a green check.
+      # Linux only. macOS lives in macos.yml: its runner often sat queued until GitHub
+      # cancelled it, which marked the whole CI run failed and would block release.yml
+      # (it publishes only when this workflow succeeded for the commit).
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-latest","node-version":"22"},{"os":"ubuntu-latest","node-version":"24"},{"os":"ubuntu-22.04","node-version":"22"}]' || '[{"os":"ubuntu-latest","node-version":"22"},{"os":"ubuntu-latest","node-version":"24"},{"os":"ubuntu-22.04","node-version":"22"},{"os":"macos-latest","node-version":"22"}]') }}
+        include:
+          - { os: ubuntu-latest, node-version: "22" }
+          - { os: ubuntu-latest, node-version: "24" }
+          - { os: ubuntu-22.04, node-version: "22" }
 
     steps:
       - name: Checkout
@@ -45,12 +48,6 @@ jobs:
           sudo apt-get install -y ffmpeg
           echo "--- FFmpeg version on ${{ matrix.os }} ---"
           ffmpeg -version
-
-      - name: Install FFmpeg (macOS only)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ffmpeg
-          ffmpeg -version | head -1
 
       - name: Install dependencies
         run: npm ci
