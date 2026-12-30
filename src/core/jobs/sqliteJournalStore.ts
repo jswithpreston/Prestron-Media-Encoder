@@ -9,7 +9,7 @@
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, chmodSync, existsSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, renameSync } from "node:fs";
 import { getProcessStartTime } from "./processIdentity.js";
 import { suppressSqliteExperimentalWarning } from "../../platform/suppressExperimentalWarning.js";
 
@@ -39,6 +39,7 @@ function loadDatabaseSync(): DatabaseSyncCtor {
 }
 import type { MediaInfo } from "../probe/index.js";
 import {
+  SegmentStateError,
   StateTransitionError,
   type Batch,
   type BatchStatus,
@@ -46,6 +47,9 @@ import {
   type JobState,
   type JournalStore,
   type EncodeHistoryRecord,
+  type JobSegment,
+  type NewJobSegment,
+  type SegmentState,
 } from "./journalStore.js";
 
 // ---------------------------------------------------------------------------
@@ -115,6 +119,23 @@ CREATE TABLE IF NOT EXISTS encode_history (
 CREATE INDEX IF NOT EXISTS idx_encode_history_lookup ON encode_history(source_codec, profile_name);
 `;
 
+/** Segment checkpoints for resumable jobs (docs/segment-resume.md). */
+const MIGRATION_3_SQL = `
+CREATE TABLE IF NOT EXISTS job_segments (
+  job_id      TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  idx         INTEGER NOT NULL CHECK(idx >= 0),
+  start_secs  REAL NOT NULL,
+  end_secs    REAL NOT NULL,
+  state       TEXT NOT NULL CHECK(state IN ('pending','encoding','verified','failed')),
+  part_path   TEXT NOT NULL,
+  size_bytes  INTEGER,
+  fingerprint TEXT NOT NULL,
+  started_at  INTEGER,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (job_id, idx)
+);
+`;
+
 interface Migration {
   version: number;
   /** Runs inside a write transaction; user_version is bumped afterwards. */
@@ -152,6 +173,7 @@ const MIGRATIONS: readonly Migration[] = [
       addColumnIfMissing(db, "jobs", "output_size", "INTEGER");
     },
   },
+  { version: 3, up: (db) => db.exec(MIGRATION_3_SQL) },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
@@ -169,10 +191,24 @@ class SqliteJournalStore implements JournalStore {
   constructor(dbPath: string) {
     const DatabaseSync = loadDatabaseSync();
     this.db = new DatabaseSync(dbPath);
+    try {
+      this.init(dbPath);
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  private init(dbPath: string): void {
     const isFile = dbPath !== ":memory:" && dbPath !== "";
 
     // Must be first so every later statement waits for locks instead of failing.
     this.db.exec("PRAGMA busy_timeout=5000");
+    if (isFile) this.integrityCheck();
     this.db.exec("PRAGMA foreign_keys=ON");
     this.db.exec("PRAGMA synchronous=FULL");
 
@@ -192,6 +228,23 @@ class SqliteJournalStore implements JournalStore {
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  /** PRAGMA quick_check; throws JournalCorruptError when the file is damaged. */
+  private integrityCheck(): void {
+    let rows: Record<string, unknown>[];
+    try {
+      rows = this.db.prepare("PRAGMA quick_check").all();
+    } catch (err) {
+      if (isCorruptionError(err)) {
+        throw new JournalCorruptError(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    }
+    const results = rows.map((r) => String(Object.values(r)[0]));
+    if (results.length !== 1 || results[0] !== "ok") {
+      throw new JournalCorruptError(results.slice(0, 5).join("; ") || "quick_check failed");
     }
   }
 
@@ -436,6 +489,95 @@ class SqliteJournalStore implements JournalStore {
     }
   }
 
+  createJobSegments(jobId: string, segments: NewJobSegment[]): JobSegment[] {
+    const now = Date.now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM job_segments WHERE job_id = ?`)
+        .get(jobId) as { n: number };
+      if (existing.n > 0) {
+        throw new Error(`Job ${jobId} already has a segment plan`);
+      }
+      const insert = this.db.prepare(
+        `INSERT INTO job_segments
+           (job_id, idx, start_secs, end_secs, state, part_path, fingerprint, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      );
+      for (const seg of segments) {
+        insert.run(jobId, seg.idx, seg.startSecs, seg.endSecs, seg.partPath, seg.fingerprint, now);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    return this.getJobSegments(jobId);
+  }
+
+  getJobSegments(jobId: string): JobSegment[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM job_segments WHERE job_id = ? ORDER BY idx`)
+      .all(jobId) as Record<string, unknown>[];
+    return rows.map(rowToSegment);
+  }
+
+  transitionSegmentState(
+    jobId: string,
+    idx: number,
+    from: SegmentState,
+    to: SegmentState,
+    updates?: { sizeBytes?: number },
+  ): void {
+    const now = Date.now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(`SELECT state FROM job_segments WHERE job_id = ? AND idx = ?`)
+        .get(jobId, idx) as { state: string } | undefined;
+      if (!row) throw new SegmentStateError(jobId, idx, from, "missing");
+      if (row.state !== from) {
+        throw new SegmentStateError(jobId, idx, from, row.state as SegmentState);
+      }
+      this.db
+        .prepare(
+          `UPDATE job_segments SET state = ?,
+             size_bytes = CASE WHEN ? = 'pending' THEN NULL ELSE COALESCE(?, size_bytes) END,
+             started_at = CASE WHEN ? = 'encoding' THEN ? ELSE started_at END,
+             updated_at = ?
+           WHERE job_id = ? AND idx = ?`,
+        )
+        .run(to, to, updates?.sizeBytes ?? null, to, now, now, jobId, idx);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  resetActiveSegments(jobId: string): number {
+    const info = this.db
+      .prepare(
+        `UPDATE job_segments SET state = 'pending', size_bytes = NULL, updated_at = ?
+         WHERE job_id = ? AND state IN ('encoding','failed')`,
+      )
+      .run(Date.now(), jobId);
+    return Number(info.changes);
+  }
+
+  deleteJobSegments(jobId: string): number {
+    const info = this.db.prepare(`DELETE FROM job_segments WHERE job_id = ?`).run(jobId);
+    return Number(info.changes);
+  }
+
   pragma(name: string): unknown {
     if (!/^[a-z_]+(=[A-Za-z0-9_]+)?$/i.test(name)) throw new Error(`Invalid pragma: ${name}`);
     const row = this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
@@ -537,9 +679,50 @@ class SqliteJournalStore implements JournalStore {
     }));
   }
 
+  deleteJob(id: string): boolean {
+    const info = this.db
+      .prepare(`DELETE FROM jobs WHERE id = ? AND state NOT IN ('encoding','verifying')`)
+      .run(id);
+    return info.changes > 0;
+  }
+
+  getBatchesForRoot(rootPath: string): Batch[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM batches WHERE root_path = ? ORDER BY created_at, rowid`)
+      .all(rootPath) as Record<string, unknown>[];
+    return rows.map(rowToBatch);
+  }
+
+  deleteBatchIfEmpty(id: string): boolean {
+    const info = this.db
+      .prepare(
+        `DELETE FROM batches WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE batch_id = ?)`,
+      )
+      .run(id, id);
+    return info.changes > 0;
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+/** The journal file failed PRAGMA quick_check or is not a SQLite database. */
+export class JournalCorruptError extends Error {
+  constructor(detail: string) {
+    super(`Journal database is corrupt: ${detail}`);
+    this.name = "JournalCorruptError";
+  }
+}
+
+/** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26), by code or message. */
+function isCorruptionError(err: unknown): boolean {
+  if (err instanceof JournalCorruptError) return true;
+  const e = err as { errcode?: unknown; message?: unknown } | null;
+  const code = typeof e?.errcode === "number" ? e.errcode & 0xff : null;
+  if (code === 11 || code === 26) return true;
+  const msg = typeof e?.message === "string" ? e.message : "";
+  return /malformed|not a database|database disk image|file is encrypted/i.test(msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -588,10 +771,60 @@ function rowToJob(row: Record<string, unknown>): Job {
   };
 }
 
+function rowToSegment(row: Record<string, unknown>): JobSegment {
+  const size = row["size_bytes"];
+  const startedAt = row["started_at"];
+  return {
+    jobId: String(row["job_id"]),
+    idx: Number(row["idx"]),
+    startSecs: Number(row["start_secs"]),
+    endSecs: Number(row["end_secs"]),
+    state: String(row["state"]) as SegmentState,
+    partPath: String(row["part_path"]),
+    ...(size != null ? { sizeBytes: Number(size) } : {}),
+    fingerprint: String(row["fingerprint"]),
+    ...(startedAt != null ? { startedAt: Number(startedAt) } : {}),
+    updatedAt: Number(row["updated_at"]),
+  };
+}
+
 /**
  * Factory — creates a JournalStore backed by a SQLite database at `dbPath`.
  * Use ':memory:' for in-memory databases (useful in tests).
  */
 export function createSqliteJournalStore(dbPath: string): JournalStore {
-  return new SqliteJournalStore(dbPath);
+  try {
+    return new SqliteJournalStore(dbPath);
+  } catch (err) {
+    if (dbPath === ":memory:" || dbPath === "" || !isCorruptionError(err)) throw err;
+    const backup = quarantineCorruptJournal(dbPath);
+    const store = new SqliteJournalStore(dbPath);
+    const reason = err instanceof Error ? err.message : String(err);
+    store.warnings.push(
+      `The job journal was corrupt and has been moved to ${backup}; a fresh journal was ` +
+        `started, so previous progress is no longer tracked. Run "prestron clean <folder> ` +
+        `--rebuild-journal --yes" to re-register finished outputs. (${reason})`,
+    );
+    return store;
+  }
+}
+
+/**
+ * Move a corrupt journal (and its -wal/-shm sidecars) aside as
+ * `<db>.corrupt-<timestamp>` so a fresh one can be created. Returns the backup path.
+ */
+export function quarantineCorruptJournal(dbPath: string, now: Date = new Date()): string {
+  const ts = now.toISOString().replace(/[:.]/g, "-");
+  const backup = `${dbPath}.corrupt-${ts}`;
+  renameSync(dbPath, backup);
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(dbPath + suffix)) {
+      try {
+        renameSync(dbPath + suffix, backup + suffix);
+      } catch {
+        /* best effort: a stale sidecar would be ignored or recreated */
+      }
+    }
+  }
+  return backup;
 }

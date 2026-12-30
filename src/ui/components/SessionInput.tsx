@@ -23,6 +23,11 @@ export interface SessionInputProps {
   onQuit?: (() => void) | undefined;
   placeholder?: string | undefined;
   disabled?: boolean | undefined;
+  /**
+   * Read on every key: true blocks input immediately, before the `disabled` prop
+   * catches up on the next render.
+   */
+  blockedRef?: { readonly current: boolean } | undefined;
   history?: string[] | undefined;
 }
 
@@ -37,6 +42,7 @@ export function SessionInput({
   onQuit,
   placeholder = "Type / for commands, or ? for help",
   disabled = false,
+  blockedRef,
   history = [],
 }: SessionInputProps): React.ReactElement {
   const [internalValue, setInternalValue] = useState("");
@@ -59,7 +65,7 @@ export function SessionInput({
 
   useInput(
     (input, key) => {
-      if (disabled) return;
+      if (disabled || blockedRef?.current === true) return;
 
       // 1. Ctrl+C handling
       if (key.ctrl && input === "c") {

@@ -26,8 +26,6 @@ import { MEDIA_KINDS, scanOptionsForKind, mediaNoun } from "./kinds.js";
 import { getCapabilities } from "./getCapabilities.js";
 import { binariesFromCommand, type Binaries } from "./binaries.js";
 import {
-  DEFAULT_OPTIONS,
-  normalizeOptions,
   parseStoredOptions,
   validateFlags,
   type NormalizedOptions,
@@ -44,6 +42,9 @@ import {
   type RunFile,
 } from "./batchRunner.js";
 import { Reporter } from "./reporter.js";
+import { AUDIO_CHOICES } from "./config.js";
+import { loadFolderMemory, saveFolderMemory, type RememberedOptions } from "./folderMemory.js";
+import { kindNote, rememberableFromFlags, resolveLayeredOptions } from "./optionLayers.js";
 import {
   ExitError,
   EXIT_CODES_HELP,
@@ -127,40 +128,56 @@ export interface FlowContext {
   err?: ((s: string) => void) | undefined;
   isTty?: boolean | undefined;
   caps?: FfmpegCapabilities | undefined;
+  /** Folder memory to apply (tests); default reads the memory file. */
+  memory?: RememberedOptions | null | undefined;
+  /** Write the chosen kind/options to folder memory (default true). */
+  remember?: boolean | undefined;
 }
 
-/** Resolve options: stored batch options as defaults, explicit flags override. */
+export interface ResolveExtras {
+  /** Remembered options for the folder; default reads the folder memory file. */
+  memory?: RememberedOptions | null | undefined;
+  /** Receives informational notes (e.g. "using remembered kind"). */
+  note?: ((m: string) => void) | undefined;
+}
+
+/**
+ * Resolve options for encode/resume. Precedence: explicit flags > active
+ * batch options > folder memory > earlier batch options > config > kind preset
+ * (see src/cli/optionLayers.ts).
+ */
 export function resolveFlowOptions(
   store: JournalStore,
   dir: string,
   raw: RawOptionFlags,
   warn: (m: string) => void,
+  extras: ResolveExtras = {},
 ): NormalizedOptions {
   validateFlags(raw);
   const latest = findLatestBatch(store, dir);
   const stored = latest ? parseStoredOptions(latest.optionsJson) : null;
-  if (
-    latest?.status === "active" &&
-    stored &&
-    raw.profile !== undefined &&
-    raw.profile !== stored.profile
-  ) {
+  const storedActive = latest?.status === "active";
+  if (storedActive && stored && raw.profile !== undefined && raw.profile !== stored.profile) {
     warn(
       `Warning: active batch was started with profile "${stored.profile}" but --profile ${raw.profile} was given; using "${raw.profile}".`,
     );
   }
-  if (
-    latest?.status === "active" &&
-    stored?.kind != null &&
-    raw.kind !== undefined &&
-    raw.kind !== stored.kind
-  ) {
+  if (storedActive && stored?.kind != null && raw.kind !== undefined && raw.kind !== stored.kind) {
     throw new ExitError(
       EXIT_USAGE,
       `Error: the active batch in ${dir} was started with --kind ${stored.kind}; cannot switch to ${raw.kind} mid-batch. Finish or discard the batch first.`,
     );
   }
-  return normalizeOptions(raw, stored ?? DEFAULT_OPTIONS);
+  const memory = extras.memory !== undefined ? extras.memory : loadFolderMemory(dir);
+  const { options, kindSource } = resolveLayeredOptions({
+    cli: raw,
+    stored,
+    storedActive,
+    memory,
+  });
+  const note = kindNote(options.kind, kindSource);
+  if (note) extras.note?.(note);
+  return options;
 }
 
 /** Probe + plan + run. Returns the process exit code. */
@@ -182,9 +199,20 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
   let release: (() => void) | null = null;
   try {
     for (const w of store.warnings ?? []) reporter.error(`Warning: ${w}`);
-    const options = resolveFlowOptions(store, dir, ctx.raw, (m) => {
-      reporter.error(m);
-    });
+    const options = resolveFlowOptions(
+      store,
+      dir,
+      ctx.raw,
+      (m) => {
+        reporter.error(m);
+      },
+      {
+        memory: ctx.memory,
+        note: (m) => {
+          reporter.info(m);
+        },
+      },
+    );
     const scanResult = await scanDirectory(dir, scanOptionsForKind(options.kind));
 
     if (scanResult.files.length === 0) {
@@ -197,6 +225,13 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     const session = await openBatchSession({ store, rootDir: dir, options });
     release = session.release;
     setResumeHint(dir);
+    // Remember what the user chose for this folder (never config-derived fills).
+    if (ctx.remember !== false) {
+      saveFolderMemory(dir, {
+        ...(options.kind !== null ? { kind: options.kind, options: options.options } : {}),
+        ...rememberableFromFlags(ctx.raw),
+      });
+    }
     // Remember explicit overrides (incl. --kind) for later resumes.
     if (!persistBatchOptions(store, session.batch, options) && Object.keys(ctx.raw).length > 0) {
       reporter.error(
@@ -209,8 +244,11 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     }
     for (const p of session.recovery.missingOutputsRequeued) {
       reporter.info(
-        `  [Recovery] Output missing for previously completed job; re-queued: ${basename(p)}`,
+        `  [Recovery] Output missing or empty for previously completed job; re-queued: ${basename(p)}`,
       );
+    }
+    for (const p of session.recovery.outputSizesRefreshed) {
+      reporter.info(`  [Recovery] Output size changed; journal updated: ${basename(p)}`);
     }
     for (const p of session.recovery.jobsRequeued) {
       reporter.info(`  [Recovery] Re-queued job: ${basename(p)}`);
@@ -220,6 +258,14 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     }
     for (const s of session.recovery.pidsSkipped) {
       reporter.info(`  [Recovery] Did not signal PID ${String(s.pid)}: ${s.reason}`);
+    }
+    for (const r of session.recovery.resumableJobs) {
+      reporter.info(
+        `  [Recovery] Resumable: ${basename(r.sourcePath)} (${String(r.verified)}/${String(r.total)} segments verified)`,
+      );
+    }
+    for (const d of session.recovery.segmentDirsRemoved) {
+      reporter.info(`  [Recovery] Removed segment checkpoints: ${basename(d)}`);
     }
     for (const pid of session.recovery.pidsStillRunning) {
       reporter.error(`  [Recovery] ffmpeg PID ${String(pid)} from a previous run is still running`);
@@ -274,7 +320,7 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
     }
 
     // --- Disk space: once per distinct output dir ---
-    const disk = await checkDiskPerOutputDir(runFiles);
+    const disk = await checkDiskPerOutputDir(runFiles, options.resumable);
     if (!disk.ok) {
       throw new ExitError(EXIT_DISK, `\nError: ${disk.failure ?? "Insufficient disk space"}`);
     }
@@ -295,6 +341,7 @@ export async function runEncodeFlow(ctx: FlowContext): Promise<number> {
       controller,
       runner: execaRunner,
       verifiablePartials: session.recovery.verifiablePartials,
+      resumable: options.resumable,
       events: {
         onFileStart: (i, f) => {
           reporter.fileStart(i, f.plan.sourceFile, f.plan.outputFile);
@@ -343,7 +390,12 @@ async function runDryRun(
   bins: Binaries,
 ): Promise<number> {
   validateFlags(raw);
-  const options = normalizeOptions(raw);
+  const { options, kindSource } = resolveLayeredOptions({
+    cli: raw,
+    memory: loadFolderMemory(dir),
+  });
+  const note = kindNote(options.kind, kindSource);
+  if (note && !flags.json) console.error(note);
   const caps = await getCapabilities(bins.ffmpegPath);
   const scanResult = await scanDirectory(dir, scanOptionsForKind(options.kind));
 
@@ -454,6 +506,10 @@ async function runDryRun(
 // Command
 // ---------------------------------------------------------------------------
 
+function collectOption(value: string, previous: string[] | undefined): string[] {
+  return [...(previous ?? []), value];
+}
+
 /** Add the planning flags shared by encode and resume. */
 export function addPlanningOptions(cmd: Command): Command {
   return cmd
@@ -461,10 +517,24 @@ export function addPlanningOptions(cmd: Command): Command {
     .option("--profile <name>", "Profile: auto|movie|series|anime|conservative (default: auto)")
     .option("--crf <n>", "Override CRF (0-51)")
     .option("--preset <name>", "Override x265 preset")
+    .option("--audio <recipe>", `Audio recipe: ${AUDIO_CHOICES.join("|")} (default: from the kind)`)
     .option("--force", "Encode even if source is already HEVC/AV1/VP9")
     .option("--overwrite", "Overwrite existing output files")
     .option("--naming-template <tpl>", "Output file naming template")
-    .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag");
+    .option("--no-branding", "Do not embed the 'Encoded by PrestonCash' metadata tag")
+    .option(
+      "--option <id>",
+      'Kind option to apply, repeatable (e.g. --option crf-18 --option subs-eng); list them with "prestron kinds"',
+      collectOption,
+    )
+    .option(
+      "--resumable",
+      "Encode video in checkpointed segments so an interrupted file resumes mid-file (default: on for video over 20 min)",
+    )
+    .option(
+      "--no-resumable",
+      "Always encode each file in one pass (restart from zero if interrupted)",
+    );
 }
 
 export function makeEncodeCommand(): Command {

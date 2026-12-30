@@ -88,6 +88,37 @@ describe("recoverFolder hardening", () => {
     expect(after?.ffmpegPid).toBeUndefined();
   });
 
+  it.runIf(linux)(
+    "terminates a segment-encode PID whose cmdline points into the job's segment dir",
+    async () => {
+      const job = makeJob("seg.mkv");
+      const segDir = join(encoded, ".prestron-segments", job.id);
+      await mkdir(segDir, { recursive: true });
+      store.createJobSegments(job.id, [
+        {
+          idx: 0,
+          startSecs: 0,
+          endSecs: 300,
+          partPath: join(segDir, "seg-0000.mkv"),
+          fingerprint: "f",
+        },
+      ]);
+      store.transitionSegmentState(job.id, 0, "pending", "encoding");
+      const tmp = join(segDir, "seg-0000.mkv.part");
+      await writeFile(tmp, "x");
+      const child = spawnWithArg(tmp);
+      await waitStart();
+      store.transitionJobState(job.id, "pending", "encoding");
+      store.transitionJobState(job.id, "encoding", "encoding", { ffmpegPid: pidOf(child) });
+
+      const report = await recoverFolder(store, root);
+      expect(report.orphanedFfmpegPidsTerminated).toContain(child.pid);
+      expect(report.resumableJobs.map((r) => r.jobId)).toEqual([job.id]);
+      await expect(stat(tmp)).rejects.toThrow();
+      expect(store.getJobSegments(job.id)[0]?.state).toBe("pending");
+    },
+  );
+
   it.runIf(linux)("does not signal a journal PID that belongs to another process", async () => {
     const job = makeJob("b.mkv");
     const child = spawnWithArg("something-else");
@@ -158,14 +189,48 @@ describe("recoverFolder hardening", () => {
     expect(j?.attempts).toBe(1);
   });
 
-  it("requeues done jobs whose output size differs from the recorded size", async () => {
-    const job = makeJob("e.mkv");
-    await writeFile(job.outputPath, "12345");
+  function finish(job: Job, outputSize: number): void {
     store.transitionJobState(job.id, "pending", "encoding");
     store.transitionJobState(job.id, "encoding", "verifying");
-    store.transitionJobState(job.id, "verifying", "done", { outputSize: 999 });
+    store.transitionJobState(job.id, "verifying", "done", { outputSize });
+  }
+
+  it("refreshes outputSize (no re-queue) when a done output exists but changed size", async () => {
+    const job = makeJob("e.mkv");
+    await writeFile(job.outputPath, "12345");
+    finish(job, 999);
     const report = await recoverFolder(store, root);
-    expect(report.missingOutputsRequeued).toContain(job.sourcePath);
+    expect(report.missingOutputsRequeued).not.toContain(job.sourcePath);
+    expect(report.outputSizesRefreshed).toEqual([job.sourcePath]);
+    const after = store.getJob(job.id);
+    expect(after?.state).toBe("done");
+    expect(after?.outputSize).toBe(5);
+    expect(after?.attempts).toBe(job.attempts);
+  });
+
+  it("requeues done jobs whose output is empty or missing", async () => {
+    const empty = makeJob("empty.mkv");
+    await writeFile(empty.outputPath, "");
+    finish(empty, 100);
+    const missing = makeJob("missing.mkv");
+    finish(missing, 100);
+    const report = await recoverFolder(store, root);
+    expect(report.missingOutputsRequeued).toEqual(
+      expect.arrayContaining([empty.sourcePath, missing.sourcePath]),
+    );
+    expect(report.outputSizesRefreshed).toEqual([]);
+    expect(store.getJob(empty.id)?.state).toBe("pending");
+    expect(store.getJob(missing.id)?.state).toBe("pending");
+  });
+
+  it("leaves a done job alone when its output size matches", async () => {
+    const job = makeJob("same.mkv");
+    await writeFile(job.outputPath, "abc");
+    finish(job, 3);
+    const report = await recoverFolder(store, root);
+    expect(report.outputSizesRefreshed).toEqual([]);
+    expect(report.missingOutputsRequeued).toEqual([]);
+    expect(store.getJob(job.id)?.state).toBe("done");
   });
 
   it("keeps verifiable .part files only when requested", async () => {

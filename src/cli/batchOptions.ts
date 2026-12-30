@@ -7,6 +7,11 @@
 import { PROFILES, PRESETS, type ProfileName } from "../core/policy/profiles.js";
 import { MEDIA_KINDS, isMediaKind, type MediaKind } from "../core/media/kind.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
+import { AUDIO_CHOICES, type AudioChoice } from "./config.js";
+
+function isAudioChoice(v: unknown): v is AudioChoice {
+  return typeof v === "string" && (AUDIO_CHOICES as readonly string[]).includes(v);
+}
 
 export interface NormalizedOptions {
   /** "auto" lets the classifier choose. */
@@ -19,6 +24,18 @@ export interface NormalizedOptions {
   branding: boolean;
   /** Chosen media kind (applies the kind preset); null = classifier decides. */
   kind: MediaKind | null;
+  /** Audio recipe override; null = the kind preset (or config) decides. */
+  audio: AudioChoice | null;
+  /**
+   * Segment-based checkpointing (mid-file resume). null = auto: on for video longer
+   * than 20 minutes, off otherwise; never for audio-only or copy plans.
+   */
+  resumable: boolean | null;
+  /**
+   * Kind option ids toggled on (see KIND_PRESETS[kind].options and `prestron kinds`).
+   * Only meaningful together with `kind`; reset when the kind changes.
+   */
+  options: string[];
 }
 
 export const DEFAULT_OPTIONS: NormalizedOptions = {
@@ -30,6 +47,9 @@ export const DEFAULT_OPTIONS: NormalizedOptions = {
   namingTemplate: null,
   branding: true,
   kind: null,
+  audio: null,
+  resumable: null,
+  options: [],
 };
 
 export interface RawOptionFlags {
@@ -42,7 +62,15 @@ export interface RawOptionFlags {
   namingTemplate?: string | undefined;
   /** commander's `--no-branding` yields `branding: false`. */
   branding?: boolean | undefined;
+  audio?: string | undefined;
+  /** `--resumable` / `--no-resumable`. */
+  resumable?: boolean | undefined;
+  /** `--option <id>` (repeatable): kind option ids. */
+  option?: string[] | undefined;
 }
+
+/** Shape of a kind option id. */
+export const OPTION_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 const PRESET_NAMES: readonly string[] = [...PRESETS];
 
@@ -53,6 +81,20 @@ export function validateFlags(raw: RawOptionFlags): void {
       EXIT_USAGE,
       `Error: --kind must be one of ${MEDIA_KINDS.join(", ")}, got "${raw.kind}".`,
     );
+  }
+  if (raw.audio !== undefined && !isAudioChoice(raw.audio)) {
+    throw new ExitError(
+      EXIT_USAGE,
+      `Error: --audio must be one of ${AUDIO_CHOICES.join(", ")}, got "${raw.audio}".`,
+    );
+  }
+  for (const id of raw.option ?? []) {
+    if (!OPTION_ID_RE.test(id)) {
+      throw new ExitError(
+        EXIT_USAGE,
+        `Error: --option expects an option id such as "crf-18" (see "prestron kinds"), got "${id}".`,
+      );
+    }
   }
   if (raw.crf !== undefined) {
     const crf = Number(raw.crf);
@@ -85,6 +127,10 @@ export function normalizeOptions(
   raw: RawOptionFlags,
   base: NormalizedOptions = DEFAULT_OPTIONS,
 ): NormalizedOptions {
+  const kind = raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind;
+  // Option ids belong to a kind: switching kind without new --option flags clears them.
+  const options =
+    raw.option !== undefined ? dedupe(raw.option) : kind === base.kind ? base.options : [];
   return {
     profile: (raw.profile as ProfileName | undefined) ?? base.profile,
     crf: raw.crf !== undefined ? Number(raw.crf) : base.crf,
@@ -93,8 +139,21 @@ export function normalizeOptions(
     overwrite: raw.overwrite ?? base.overwrite,
     namingTemplate: raw.namingTemplate ?? base.namingTemplate,
     branding: raw.branding ?? base.branding,
-    kind: raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind,
+    kind,
+    audio: isAudioChoice(raw.audio) ? raw.audio : base.audio,
+    resumable: raw.resumable ?? base.resumable,
+    options,
   };
+}
+
+function dedupe(ids: readonly string[]): string[] {
+  return [...new Set(ids)];
+}
+
+/** Valid option ids from an untrusted value (stored JSON, memory file). */
+export function parseOptionIds(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return dedupe(v.filter((x): x is string => typeof x === "string" && OPTION_ID_RE.test(x)));
 }
 
 /**
@@ -133,6 +192,9 @@ export function parseStoredOptions(json: string | undefined): NormalizedOptions 
     namingTemplate: str(o["namingTemplate"]),
     branding: (o["branding"] ?? o["brandingEnabled"]) !== false,
     kind: typeof o["kind"] === "string" && isMediaKind(o["kind"]) ? o["kind"] : null,
+    audio: isAudioChoice(o["audio"]) ? o["audio"] : null,
+    resumable: typeof o["resumable"] === "boolean" ? o["resumable"] : null,
+    options: parseOptionIds(o["options"]),
   };
 }
 

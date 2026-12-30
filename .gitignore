@@ -46,3 +46,6 @@ logs/
 .kiro
 # Local tooling output
 graphify-out/
+
+# Claude Code agent worktrees
+.claude/worktrees/

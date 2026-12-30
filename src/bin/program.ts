@@ -14,10 +14,17 @@ import {
   makeResumeCommand,
   makeReportCommand,
   makeProfilesCommand,
+  makeKindsCommand,
   makeStatusCommand,
   makeVerifyCommand,
+  makeCleanCommand,
+  makeDoctorCommand,
+  makeConfigCommand,
+  makeCompletionCommand,
   ExitError,
 } from "../cli/index.js";
+import { activateConfigFromDisk } from "../cli/config.js";
+import { loadFolderMemory, saveFolderMemory } from "../cli/folderMemory.js";
 import { getCapabilities } from "../cli/getCapabilities.js";
 import { binariesFromCommand } from "../cli/binaries.js";
 import { EXIT_CODES_HELP, EXIT_USAGE } from "../cli/errors.js";
@@ -49,6 +56,7 @@ export function buildProgram(
       "after",
       `
 With no subcommand, "prestron [path]" opens the interactive UI (requires a terminal).
+Settings file: prestron config path (see "prestron config --help").
 A folder named like a subcommand must be given as ./scan, ./encode, ...
 ${EXIT_CODES_HELP}`,
     )
@@ -58,8 +66,23 @@ ${EXIT_CODES_HELP}`,
     .addCommand(makeResumeCommand())
     .addCommand(makeStatusCommand())
     .addCommand(makeVerifyCommand())
+    .addCommand(makeCleanCommand())
     .addCommand(makeReportCommand())
-    .addCommand(makeProfilesCommand());
+    .addCommand(makeProfilesCommand())
+    .addCommand(makeKindsCommand())
+    .addCommand(makeDoctorCommand())
+    .addCommand(makeConfigCommand())
+    .addCommand(makeCompletionCommand(() => program));
+
+  // Load config.toml once before any command runs. `config` and `completion`
+  // must keep working when the file is broken, so they skip it.
+  program.hook("preAction", (_root, actionCommand) => {
+    let top: Command = actionCommand;
+    while (top.parent && top.parent !== program) top = top.parent;
+    const name = top === program ? "" : top.name();
+    if (name === "config" || name === "completion") return;
+    activateConfigFromDisk();
+  });
 
   program.action(async (pathArg: string, _opts: unknown, command: Command) => {
     const term = detectTerminal();
@@ -84,6 +107,12 @@ ${EXIT_CODES_HELP}`,
       mouseEnabled: opts.mouse !== false,
       ffmpegPath: bins.ffmpegPath,
       ffprobePath: bins.ffprobePath,
+      folderMemory: {
+        load: (root) => loadFolderMemory(root),
+        save: (root, o) => {
+          saveFolderMemory(root, o);
+        },
+      },
     });
     registerCleanup(app.cleanup);
     await app.waitUntilExit();

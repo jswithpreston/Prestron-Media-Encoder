@@ -20,6 +20,8 @@ export interface NamingContext {
   ext?: string | undefined;
   /** Force audio defaults (artist/title template) even when the source has a video stream. */
   audio?: boolean | undefined;
+  /** Codec the output will carry (e.g. "hevc" when re-encoding). Defaults to the source codec. */
+  outputVideoCodec?: string | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,10 +135,58 @@ function extractYear(mediaInfo: MediaInfo): string {
     const m = /(\d{4})/.exec(tagYear);
     if (m?.[1]) return m[1];
   }
-  // Fall back to "Title (2019)" in the source filename
+  // Fall back to the year in the source filename: "Title (2019)" or "Title.2019.1080p"
   const base = mediaInfo.path.split(/[/\\]/).pop() ?? "";
   const fm = /\(((?:19|20)\d{2})\)/.exec(base);
-  return fm?.[1] ?? "";
+  return fm?.[1] ?? findReleaseYear(stripExt(base))?.year ?? "";
+}
+
+/** A standalone 19xx/20xx year inside a release-style name ("Movie.Name.2020.1080p"). */
+const RELEASE_YEAR_RE = /(?:^|[.\s_\-[(])((?:19|20)\d{2})(?=$|[.\s_\-\])])/g;
+
+/** Tokens that mark the start of release noise in a file name. */
+const RELEASE_TAG_RE =
+  /(?:^|[.\s_\-[(])(?:\d{3,4}p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|web|hdtv|dvdrip|remux|hdr10?\+?|dv|x26[45]|h\.?26[45]|hevc|avc|aac\d?|ac3|dts|ddp?\d|atmos|10bit|8bit|proper|repack|extended|unrated)(?=$|[.\s_\-\])])/i;
+
+/**
+ * The release year is the LAST standalone year before any release tag, not at the very
+ * start: "Blade.Runner.2049.2017.2160p" -> 2017, "1917.2019.1080p" -> 2019.
+ */
+function findReleaseYear(stem: string): { index: number; year: string } | null {
+  const tag = RELEASE_TAG_RE.exec(stem);
+  const limit = tag ? tag.index : Infinity;
+  let found: { index: number; year: string } | null = null;
+  for (const m of stem.matchAll(RELEASE_YEAR_RE)) {
+    if (m.index > 0 && m.index < limit && m[1]) found = { index: m.index, year: m[1] };
+  }
+  return found;
+}
+
+function stripExt(name: string): string {
+  return name.replace(/\.[A-Za-z0-9]{1,5}$/, "");
+}
+
+/**
+ * Turn a release-style file stem into a readable title:
+ * "Movie.Name.2020.1080p.BluRay.x264-GRP" -> "Movie Name".
+ * Names that already contain spaces are only trimmed of a trailing "(year)".
+ */
+export function cleanFilenameTitle(stem: string): string {
+  let t = stem;
+  const dotted = !t.includes(" ") && /[._]/.test(t);
+  const yearAt = findReleaseYear(t);
+  const tagAt = RELEASE_TAG_RE.exec(t);
+  const cut = Math.min(
+    yearAt ? yearAt.index : Infinity,
+    tagAt && tagAt.index > 0 ? tagAt.index : Infinity,
+  );
+  if (Number.isFinite(cut)) t = t.slice(0, cut);
+  if (dotted) t = t.replace(/[._]+/g, " ");
+  t = t
+    .replace(/\s*\(\s*\)\s*$/, "")
+    .replace(/[\s.\-_[(]+$/, "")
+    .trim();
+  return t || stem;
 }
 
 /**
@@ -152,8 +202,11 @@ function extractYear(mediaInfo: MediaInfo): string {
  *   {height}      — video height in pixels
  *   {width}       — video width in pixels
  *   {video_codec} — source video codec name
- *   {artist} {album} {track} {disc} — audio tags (empty when absent)
+ *   {artist} {album_artist} {album} {track} {disc} {date} {genre}
+ *                 — audio tags (empty when absent; track/disc "3/12" -> "3")
  *   {ext}         — output extension ("mkv" unless ctx.ext is set)
+ *
+ * A "/" in the template creates folders: `{album_artist}/{album}/{track:02} - {title}.{ext}`.
  */
 function applyTemplate(template: string, tokens: Record<string, string>): string {
   return template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
@@ -181,7 +234,9 @@ function applyTemplate(template: string, tokens: Record<string, string>): string
 // ---------------------------------------------------------------------------
 
 /**
- * Build an output filename (without directory) from naming context.
+ * Build an output name from naming context, relative to the output directory. Usually a
+ * bare file name; templates containing "/" yield "Folder/Sub/File.ext" (segments joined
+ * with "/", each sanitized; never absolute and never containing "." or "..").
  *
  * - Uses the series template when episode metadata is present (season + episode > 0).
  * - Falls back to the movie template otherwise.
@@ -217,6 +272,7 @@ export function buildOutputName(ctx: NamingContext): string {
       /\.(mkv|mp4|m4v|avi|mov|ts|webm|wmv|mp3|flac|m4a|aac|ogg|oga|opus|wav|wma|aiff?|alac|ape|wv)$/i,
       "",
     );
+    if (!isAudio) rawTitle = cleanFilenameTitle(rawTitle);
   }
 
   const fallbackStem = (() => {
@@ -226,6 +282,7 @@ export function buildOutputName(ctx: NamingContext): string {
 
   const title = sanitizeStem(rawTitle) || fallbackStem;
 
+  const artist = tagValue(mediaInfo, "artist") || tagValue(mediaInfo, "album_artist");
   const tokens: Record<string, string> = {
     title,
     year: extractYear(mediaInfo),
@@ -233,17 +290,30 @@ export function buildOutputName(ctx: NamingContext): string {
     episode: hasEpisode ? String(episode.episode) : "1",
     height: String(video.height),
     width: String(video.width),
-    video_codec: video.codec,
-    artist: tagValue(mediaInfo, "artist") || tagValue(mediaInfo, "album_artist"),
+    video_codec: ctx.outputVideoCodec ?? video.codec,
+    artist,
+    album_artist: tagValue(mediaInfo, "album_artist") || artist,
     album: tagValue(mediaInfo, "album"),
-    track: tagValue(mediaInfo, "track").split("/")[0] ?? "",
-    disc: tagValue(mediaInfo, "disc").split("/")[0] ?? "",
+    track: firstNumberPart(tagValue(mediaInfo, "track") || tagValue(mediaInfo, "tracknumber")),
+    disc: firstNumberPart(tagValue(mediaInfo, "disc") || tagValue(mediaInfo, "discnumber")),
+    date: tagValue(mediaInfo, "date"),
+    genre: tagValue(mediaInfo, "genre"),
     ext,
   };
 
   const template =
     ctx.template ?? (isAudio ? AUDIO_TEMPLATE : hasEpisode ? SERIES_TEMPLATE : MOVIE_TEMPLATE);
-  let rawName = applyTemplate(template, tokens);
+  // "/" in a template creates folders (inside Prestron-Encoded). Every segment is rendered
+  // and sanitized on its own, so tag values can never add separators or "..".
+  const parts = template.split("/");
+  const fileTemplate = parts.pop() ?? "";
+  const dirs = parts
+    .map((seg) => applyTemplate(seg, tokens))
+    .map((seg) => cleanSegment(seg))
+    .map((seg) => truncateUtf8(seg, MAX_FILENAME_BYTES).replace(/[-.\s]+$/g, ""))
+    .map((seg) => (seg === "" || seg === "." || seg === ".." ? UNKNOWN_DIR : seg));
+
+  let rawName = applyTemplate(fileTemplate, tokens);
   rawName = rawName.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, "");
   // Always produce a file with the output extension: strip any the template added, re-append.
   rawName = rawName.replace(new RegExp(`\\.${ext.replace(/[^A-Za-z0-9]/g, "")}$`, "i"), "");
@@ -252,5 +322,18 @@ export function buildOutputName(ctx: NamingContext): string {
   if (!stem || stem === "." || stem === "..") {
     stem = truncateUtf8(fallbackStem, MAX_FILENAME_BYTES - ext.length - 1) || "Untitled";
   }
-  return `${stem}.${ext}`;
+  return [...dirs, `${stem}.${ext}`].join("/");
+}
+
+/** Folder name used when a folder segment renders empty (e.g. no album tag). */
+export const UNKNOWN_DIR = "Unknown";
+
+/** "3/12" -> "3"; trims whitespace. */
+function firstNumberPart(v: string): string {
+  return (v.split("/")[0] ?? "").trim();
+}
+
+/** Sanitize one folder segment of a template (empty brackets removed, unsafe chars replaced). */
+function cleanSegment(seg: string): string {
+  return sanitizeStem(seg.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, ""));
 }

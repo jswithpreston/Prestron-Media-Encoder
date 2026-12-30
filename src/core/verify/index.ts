@@ -83,6 +83,7 @@ export function buildVerifyOptions(
     | "mediaClass"
     | "audio"
     | "copyVideoStreams"
+    | "audioStreams"
   >,
 ): VerifyOptions {
   if (plan?.mediaClass === "audio") {
@@ -102,9 +103,15 @@ export function buildVerifyOptions(
       sourceTags: mediaInfo.tags,
     };
   }
+  // The plan may select / reorder audio tracks: compare against what it maps, in order.
+  const srcAudio = plan?.audioStreams
+    ? plan.audioStreams
+        .map((sel) => mediaInfo.audio.find((a) => a.index === sel.sourceIndex))
+        .filter((a): a is (typeof mediaInfo.audio)[number] => a !== undefined)
+    : mediaInfo.audio;
   return {
     sourceDurationSecs: mediaInfo.durationSecs,
-    sourceAudioCount: mediaInfo.audio.length,
+    sourceAudioCount: srcAudio.length,
     sourceSubtitleCount: plan?.expectedSubtitleCount ?? mediaInfo.subtitles.length,
     sourceChapterCount: mediaInfo.chapterCount,
     sourceChapters: mediaInfo.chapters,
@@ -113,7 +120,7 @@ export function buildVerifyOptions(
     sourceHeight: mediaInfo.video.height,
     sourceRotation: mediaInfo.video.rotation,
     sourceAttachmentCount: plan?.expectedAttachmentCount,
-    sourceAudio: mediaInfo.audio.map((a) => ({ codec: a.codec, language: a.language })),
+    sourceAudio: srcAudio.map((a) => ({ codec: a.codec, language: a.language })),
     sourceSizeBytes: mediaInfo.sizeBytes,
     ...(plan?.audio ? { audioTranscoded: true } : {}),
   };

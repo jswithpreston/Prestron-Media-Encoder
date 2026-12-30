@@ -12,7 +12,7 @@ import type { JournalStore } from "../../../src/core/jobs/journalStore.js";
 import { resolveBinaries } from "../../../src/cli/binaries.js";
 import { ExitError } from "../../../src/cli/errors.js";
 import { createSqliteJournalStore } from "../../../src/core/jobs/sqliteJournalStore.js";
-import { resolveFlowOptions } from "../../../src/cli/encode.js";
+import { explicitFlags, makeEncodeCommand, resolveFlowOptions } from "../../../src/cli/encode.js";
 
 describe("resolveBinaries precedence", () => {
   it("flag > env > default", () => {
@@ -145,6 +145,34 @@ describe("resume loads stored batch options", () => {
 
     // no batch for another folder: plain defaults
     expect(resolveFlowOptions(store, "/other", {}, warn)).toEqual(DEFAULT_OPTIONS);
+    store.close();
+  });
+});
+
+describe("--resumable / --no-resumable", () => {
+  const parse = (argv: string[]) => {
+    const cmd = makeEncodeCommand();
+    cmd.exitOverride();
+    cmd.action(() => undefined);
+    cmd.parse(["node", "encode", ...argv]);
+    return explicitFlags(cmd);
+  };
+
+  it("is absent unless typed, and stored on the batch when given", () => {
+    expect(parse(["/x"]).resumable).toBeUndefined();
+    expect(parse(["/x", "--resumable"]).resumable).toBe(true);
+    expect(parse(["/x", "--no-resumable"]).resumable).toBe(false);
+
+    const store = createSqliteJournalStore(":memory:");
+    store.createBatch({
+      rootPath: "/media",
+      createdAt: 1,
+      status: "active",
+      optionsJson: serializeOptions(normalizeOptions({ resumable: false })),
+    });
+    // resume without the flag keeps the stored choice; the flag overrides it
+    expect(resolveFlowOptions(store, "/media", {}, vi.fn()).resumable).toBe(false);
+    expect(resolveFlowOptions(store, "/media", { resumable: true }, vi.fn()).resumable).toBe(true);
     store.close();
   });
 });

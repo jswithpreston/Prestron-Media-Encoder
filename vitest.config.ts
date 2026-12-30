@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vitest/config";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -61,23 +62,48 @@ export default defineConfig({
     exclude: ["node_modules/**", "dist/**"],
     environment: "node",
     pool: "forks",
+    // Keep the user's real config.toml and folder memory out of unit tests.
+    env: {
+      PRESTRON_CONFIG: resolve(tmpdir(), `prestron-vitest-${String(process.pid)}`, "config.toml"),
+      PRESTRON_FOLDER_MEMORY: resolve(
+        tmpdir(),
+        `prestron-vitest-${String(process.pid)}`,
+        "folders.json",
+      ),
+    },
     coverage: {
       provider: "v8",
-      include: ["src/core/**", "src/cli/**", "src/platform/**", "src/bin/**"],
+      include: ["src/core/**", "src/cli/**", "src/ui/**", "src/platform/**", "src/bin/**"],
       exclude: ["src/core/index.ts", "src/**/*.d.ts"],
       thresholds: {
-        // Measured floor across core + cli + platform + bin (ratchet upwards as
-        // cli/ and bin/ gain tests; they are ~0% covered today).
-        lines: 55,
-        functions: 70,
-        branches: 70,
-        statements: 55,
+        // Measured floor across core + cli + ui + platform + bin (88.9% lines,
+        // 92.7% functions, 84.5% branches at the time of writing).
+        lines: 85,
+        functions: 88,
+        branches: 80,
+        statements: 85,
         // Original targets stay enforced for the core library.
         "src/core/**": {
           lines: 85,
           functions: 85,
           branches: 75,
           statements: 85,
+        },
+        // Reached 90.2% lines / 93.5% functions / 84.4% branches (MASTER_PLAN 4.6);
+        // floors sit ~3 points below. The real-ffmpeg command tests carry part of
+        // this, so coverage runs need ffmpeg (CI sets PRESTRON_REQUIRE_FFMPEG=1).
+        "src/cli/**": {
+          lines: 87,
+          functions: 90,
+          branches: 81,
+          statements: 87,
+        },
+        // Reached 84.2% lines / 85.6% functions / 80.0% branches (MASTER_PLAN 4.6).
+        "src/ui/**": {
+          lines: 81,
+          functions: 82,
+          branches: 76,
+          statements: 81,
         },
       },
       reporter: ["text", "lcov", "html"],

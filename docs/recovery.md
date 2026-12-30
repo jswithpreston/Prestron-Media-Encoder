@@ -57,7 +57,32 @@ prestron resume /path/to/directory
 ```
 
 `resume` reads the options stored with the latest batch for that folder (explicit flags
-override them), re-queues interrupted or failed files and skips ones already done. An
-interrupted file is re-encoded from the beginning; there is no mid-file resume. Use
+override them), re-queues interrupted or failed files and skips ones already done.
+
+Video longer than 20 minutes (or any video with `--resumable`) is encoded in checkpointed
+segments of about five minutes under `Prestron-Encoded/.prestron-segments/<job id>/`, so an
+interrupted file resumes from the last verified segment instead of from zero; at most one
+segment of work is lost. `--no-resumable` turns this off, and the choice is stored with the
+batch. Shorter files, audio and stream copies are still re-encoded from the beginning. See
+[segment-resume.md](segment-resume.md) for the design. Use
 `prestron resume --dry-run` to see what would be re-queued without changing anything, and
 `prestron status` for the journal state.
+
+Options are resolved in this order: flags you pass, then the active batch's stored options,
+then the folder's remembered options, then `config.toml`, then the kind preset (see
+[configuration.md](configuration.md)). The kind of an active batch cannot be switched; finish
+the batch first.
+
+## Cleaning Up
+
+`prestron clean [path]` previews what it would remove; `--yes` removes it:
+
+- orphan `.part` files under `Prestron-Encoded/` (same safety rules as startup recovery);
+- journal rows whose source file no longer exists;
+- batch records of the folder left with no jobs once those rows are gone. The delete checks
+  for jobs in the same SQL statement, so a batch that still has any job (for example one
+  being encoded) is never removed.
+
+Jobs left in `encoding` / `verifying` are never touched: `prestron resume` recovers them.
+`--rebuild-journal` re-registers existing outputs as done jobs, and `--json` prints the
+result (including `emptyBatches` and `removedBatches`). The folder lock is held for the run.

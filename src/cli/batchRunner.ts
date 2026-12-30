@@ -29,8 +29,15 @@ import type { ParsedEpisode } from "../core/scanner/episodeParser.js";
 import type { ProcessRunner, FfmpegCapabilities } from "../core/ffmpeg/capabilities.js";
 import type { EncodeProgress } from "../core/ffmpeg/progressParser.js";
 import { registerCleanup, unregisterCleanup } from "../platform/signals.js";
-import { promoteFile } from "./promote.js";
-import { applyKindToOptions } from "./kinds.js";
+import { promoteFile } from "../core/ffmpeg/promote.js";
+import {
+  runSegmentedEncode,
+  type CheckpointHook,
+  type SegmentProgress,
+} from "../core/segments/encoder.js";
+import { removeJobSegments } from "../core/segments/cleanup.js";
+import { DEFAULT_SEGMENT_SECS, segmentDirFor, shouldSegment } from "../core/segments/plan.js";
+import { applyKindToOptions, kindOptionEffect, resolveAudioRecipe } from "./kinds.js";
 import { serializeOptions, type NormalizedOptions } from "./batchOptions.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
 
@@ -59,13 +66,21 @@ export function buildFilePlan(
     mediaInfo,
   });
   const eff = applyKindToOptions(opts);
+  const audioOverride = resolveAudioRecipe(eff);
+  const ko = kindOptionEffect(opts);
   return buildPlan(mediaInfo, classification, caps, {
+    ...(ko.subtitleLanguages ? { subtitleLanguages: ko.subtitleLanguages } : {}),
+    ...(ko.audioLanguageOrder ? { audioLanguageOrder: ko.audioLanguageOrder } : {}),
+    ...(ko.dropCommentary ? { dropCommentary: true } : {}),
+    ...(ko.tenBit !== undefined ? { tenBit: ko.tenBit } : {}),
+    ...(ko.coverArt ? { coverArt: ko.coverArt } : {}),
     ...(eff.profile !== "auto" ? { profileOverride: eff.profile } : {}),
     ...(eff.crf !== null ? { crfOverride: eff.crf } : {}),
     ...(eff.preset !== null ? { presetOverride: eff.preset } : {}),
     ...(eff.force ? { force: true } : {}),
     ...(eff.namingTemplate !== null ? { namingTemplate: eff.namingTemplate } : {}),
     ...(eff.kind !== null ? { kind: eff.kind } : {}),
+    ...(audioOverride !== undefined ? { audioOverride } : {}),
     brandingEnabled: eff.branding,
     dryRun,
     episode: scanned.episode,
@@ -180,15 +195,41 @@ export function findLatestBatch(store: JournalStore, rootDir: string): Batch | u
 // Disk check
 // ---------------------------------------------------------------------------
 
-/** Check free space once per distinct output directory (sum of its sources). */
+/**
+ * Whether this file is encoded in segments. Every plan feature is supported by the
+ * segmented final mux (it maps plan.audioStreams and their dispositions like buildArgs),
+ * so this is shouldSegment; kept as the single call site for future exclusions.
+ */
+export function segmentable(
+  plan: EncodePlan,
+  mediaInfo: MediaInfo,
+  resumable: boolean | null | undefined,
+): boolean {
+  return shouldSegment(plan, mediaInfo, resumable);
+}
+
+/**
+ * Check free space once per distinct output directory.
+ *
+ * Need per dir = sum of its sources (outputs are assumed no larger than sources), plus
+ * the largest segmented source: during the final mux of a segmented encode, its segment
+ * files and the joined output exist together (~2x that output). Files run one at a time
+ * and segments are removed after each promote, so only one such peak counts.
+ */
 export async function checkDiskPerOutputDir(
   files: RunFile[],
+  resumable: boolean | null | undefined = null,
 ): Promise<{ ok: boolean; messages: string[]; failure?: string }> {
   const perDir = new Map<string, number>();
+  const segPeak = new Map<string, number>();
   for (const f of files) {
     const dir = f.plan.estimatedOutputDir;
     perDir.set(dir, (perDir.get(dir) ?? 0) + f.sourceSizeBytes);
+    if (segmentable(f.plan, f.mediaInfo, resumable)) {
+      segPeak.set(dir, Math.max(segPeak.get(dir) ?? 0, f.sourceSizeBytes));
+    }
   }
+  for (const [dir, extra] of segPeak) perDir.set(dir, (perDir.get(dir) ?? 0) + extra);
   const messages: string[] = [];
   for (const [dir, bytes] of perDir) {
     const r = await checkDiskSpace(dir, bytes);
@@ -214,6 +255,11 @@ export interface FileRunResult {
   error?: string | undefined;
   /** Non-fatal findings (plan warnings, verify warnings). */
   warnings?: string[] | undefined;
+  /**
+   * Informational notes that are not problems (e.g. how many verified segments a resume
+   * reused). Reported as info lines, never as warnings.
+   */
+  notes?: string[] | undefined;
 }
 
 export interface RunEvents {
@@ -221,6 +267,8 @@ export interface RunEvents {
   onPhase?: ((index: number, phase: "encoding" | "verifying") => void) | undefined;
   onProgress?: ((index: number, p: EncodeProgress) => void) | undefined;
   onFileEnd?: ((index: number, result: FileRunResult) => void) | undefined;
+  /** Segment-level progress of a resumable (segmented) encode. */
+  onSegment?: ((index: number, s: SegmentProgress) => void) | undefined;
 }
 
 export interface RunBatchOptions {
@@ -236,6 +284,22 @@ export interface RunBatchOptions {
   events?: RunEvents | undefined;
   /** From RecoveryReport.verifiablePartials: intact .part files to re-verify and promote. */
   verifiablePartials?: { jobId: string; partPath: string }[] | undefined;
+  /**
+   * Segment-based checkpointing: true/false forces it on/off, null/undefined = auto
+   * (video longer than 20 minutes). Audio-only and copy plans are never segmented.
+   */
+  resumable?: boolean | null | undefined;
+  /** Target segment length in seconds (default 300, env PRESTRON_SEGMENT_SECS). */
+  segmentSecs?: number | undefined;
+  /** Test hook called at every segment/mux/verify/promote transition. */
+  checkpointHook?: CheckpointHook | undefined;
+}
+
+/** Segment length from options, then PRESTRON_SEGMENT_SECS, then the default. */
+export function resolveSegmentSecs(explicit?: number): number {
+  if (explicit !== undefined && explicit > 0) return explicit;
+  const env = Number(process.env["PRESTRON_SEGMENT_SECS"]);
+  return Number.isFinite(env) && env > 0 ? env : DEFAULT_SEGMENT_SECS;
 }
 
 export interface BatchRunSummary {
@@ -270,11 +334,11 @@ function sourceChanged(job: Job, f: RunFile): boolean {
 }
 
 /** Look up the job for a source; supersede it if the source file changed. */
-function resolveJob(
+async function resolveJob(
   store: JournalStore,
   batch: Batch,
   f: RunFile,
-): { job: Job; supersededSource: boolean } {
+): Promise<{ job: Job; supersededSource: boolean }> {
   const existing = store.findJobBySourcePath(f.plan.sourceFile);
   let superseded = false;
   if (existing) {
@@ -288,6 +352,12 @@ function resolveJob(
     } catch {
       /* someone else changed it; a new job is created regardless */
     }
+    // Segments of the old source can never be reused.
+    await removeJobSegments(
+      store,
+      existing.id,
+      segmentDirFor(f.plan.estimatedOutputDir, existing.id),
+    );
   }
   const job = store.createJob({
     batchId: batch.id,
@@ -330,11 +400,13 @@ async function tryPromotePartial(
       outputSize: size,
       finishedAt: Date.now(),
     });
+    await removeJobSegments(o.store, job.id, segmentDirFor(plan.estimatedOutputDir, job.id));
     return {
       ...base,
       status: "done",
       outputSizeBytes: size,
-      warnings: ["promoted verified .part from the previous run", ...(v.warnings ?? [])],
+      notes: ["promoted verified .part from the previous run"],
+      ...(v.warnings?.length ? { warnings: v.warnings } : {}),
     };
   } catch (err) {
     if (err instanceof StateTransitionError) throw err;
@@ -358,7 +430,7 @@ async function processFile(
     sourceSizeBytes: f.sourceSizeBytes,
   };
 
-  const resolved = resolveJob(store, o.batch, f);
+  const resolved = await resolveJob(store, o.batch, f);
   let job = resolved.job;
   const supersededSource = resolved.supersededSource;
   touched.add(job.id);
@@ -374,6 +446,7 @@ async function processFile(
             finishedAt: Date.now(),
           });
         }
+        await removeJobSegments(store, job.id, segmentDirFor(plan.estimatedOutputDir, job.id));
         return { ...base, status: "skipped", outputSizeBytes: existing.size };
       }
     } catch (err) {
@@ -397,6 +470,7 @@ async function processFile(
     store.resetJobToPending(job.id);
     job = store.getJob(job.id) ?? job;
     if (job.state !== "pending") {
+      await removeJobSegments(store, job.id, segmentDirFor(plan.estimatedOutputDir, job.id));
       job = store.createJob({
         batchId: o.batch.id,
         sourcePath: plan.sourceFile,
@@ -412,6 +486,8 @@ async function processFile(
   }
 
   const jobId = job.id;
+  const segDir = segmentDirFor(plan.estimatedOutputDir, jobId);
+  const hook = o.checkpointHook;
   let current: "encoding" | "verifying" = "encoding";
   store.transitionJobState(jobId, "pending", "encoding", { startedAt: Date.now() });
   o.events?.onPhase?.(index, "encoding");
@@ -430,6 +506,12 @@ async function processFile(
 
   const fail = async (message: string): Promise<FileRunResult> => {
     await safeUnlink(plan.partFile);
+    // A failed job restarts from a clean slate: its segments are not trusted.
+    try {
+      await removeJobSegments(store, jobId, segDir);
+    } catch {
+      /* best effort */
+    }
     try {
       store.transitionJobState(jobId, current, "failed", {
         error: message,
@@ -441,40 +523,77 @@ async function processFile(
     return { ...base, status: "failed", outputSizeBytes: null, error: message };
   };
 
-  try {
-    const args = buildArgs(plan, o.caps);
-    const encodeResult = await runEncode(args, {
-      ffmpegBinary: o.ffmpegPath,
-      sourceDurationSecs: mediaInfo.durationSecs,
-      signal: controller.signal,
-      onChildStart: (pid) => {
-        try {
-          store.transitionJobState(jobId, "encoding", "encoding", { ffmpegPid: pid });
-        } catch {
-          /* state already changed */
-        }
-      },
-      onProgress: (p) => {
-        const now = Date.now();
-        if (now - lastProgressWrite >= 1000) {
-          lastProgressWrite = now;
-          try {
-            store.updateJobProgress?.(jobId, p.percentDone);
-          } catch {
-            /* progress persistence is best effort */
-          }
-        }
-        o.events?.onProgress?.(index, p);
-      },
-    });
-
-    // runEncode resolves only after the child has exited, so the .part is
-    // quiescent here and it is safe to unlink / transition.
-    if ((encodeResult.aborted ?? controller.signal.aborted) && !encodeResult.ok) {
-      return await markInterrupted();
+  const onChildStart = (pid: number) => {
+    try {
+      store.transitionJobState(jobId, "encoding", "encoding", { ffmpegPid: pid });
+    } catch {
+      /* state already changed */
     }
-    if (!encodeResult.ok) {
-      return await fail(encodeResult.error ?? "Encode failed");
+  };
+  const onProgress = (p: EncodeProgress) => {
+    const now = Date.now();
+    if (now - lastProgressWrite >= 1000) {
+      lastProgressWrite = now;
+      try {
+        store.updateJobProgress?.(jobId, p.percentDone);
+      } catch {
+        /* progress persistence is best effort */
+      }
+    }
+    o.events?.onProgress?.(index, p);
+  };
+  const extraWarnings: string[] = [];
+  const notes: string[] = [];
+
+  try {
+    let encoded = false;
+    if (segmentable(plan, mediaInfo, o.resumable)) {
+      const seg = await runSegmentedEncode({
+        store,
+        jobId,
+        plan,
+        mediaInfo,
+        sourceSizeBytes: f.sourceSizeBytes,
+        sourceMtimeMs: f.sourceMtimeMs,
+        ffmpegPath: o.ffmpegPath,
+        ffprobePath: o.ffprobePath,
+        runner: o.runner,
+        signal: controller.signal,
+        segmentSecs: resolveSegmentSecs(o.segmentSecs),
+        onChildStart,
+        onProgress,
+        onSegment: (s) => o.events?.onSegment?.(index, s),
+        hook,
+      });
+      if (seg.status === "aborted") return await markInterrupted();
+      if (seg.status === "failed") return await fail(seg.error);
+      if (seg.status === "ok") {
+        encoded = true;
+        // The segment encoder reports its "resumed: reused N of M" line as a warning;
+        // it is informational, so it is surfaced as a note instead.
+        for (const w of seg.warnings) (isResumeNote(w) ? notes : extraWarnings).push(w);
+      } else {
+        extraWarnings.push(`not resumable, encoding the whole file: ${seg.reason}`);
+      }
+    }
+
+    if (!encoded) {
+      const encodeResult = await runEncode(buildArgs(plan, o.caps), {
+        ffmpegBinary: o.ffmpegPath,
+        sourceDurationSecs: mediaInfo.durationSecs,
+        signal: controller.signal,
+        onChildStart,
+        onProgress,
+      });
+
+      // runEncode resolves only after the child has exited, so the .part is
+      // quiescent here and it is safe to unlink / transition.
+      if ((encodeResult.aborted ?? controller.signal.aborted) && !encodeResult.ok) {
+        return await markInterrupted();
+      }
+      if (!encodeResult.ok) {
+        return await fail(encodeResult.error ?? "Encode failed");
+      }
     }
 
     current = "verifying";
@@ -494,16 +613,26 @@ async function processFile(
     if (injected) verifyResult = { ok: false, failedCheck: injected };
 
     if (!verifyResult.ok) {
+      // An abort kills the decode test: that is an interruption, not a bad output.
+      if (controller.signal.aborted) return await markInterrupted();
       return await fail(`Verify failed: ${verifyResult.failedCheck ?? "unknown"}`);
     }
+    await hook?.("verify:done");
 
     await promoteFile(plan.partFile, plan.outputFile);
     const outputSizeBytes = (await stat(plan.outputFile)).size;
+    await hook?.("promote:done");
 
     store.transitionJobState(jobId, "verifying", "done", {
       outputSize: outputSizeBytes,
       finishedAt: Date.now(),
     });
+    // Segments are only needed until the output is promoted.
+    try {
+      await removeJobSegments(store, jobId, segDir);
+    } catch {
+      /* recovery cleans up leftovers */
+    }
 
     // Empirical history for calibration (best effort, after the job is done).
     try {
@@ -530,18 +659,24 @@ async function processFile(
       /* ignore history errors */
     }
 
-    const warnings = [...plan.warnings, ...(verifyResult.warnings ?? [])];
+    const warnings = [...plan.warnings, ...extraWarnings, ...(verifyResult.warnings ?? [])];
     return {
       ...base,
       status: "done",
       outputSizeBytes,
       ...(warnings.length > 0 ? { warnings } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
     };
   } catch (err) {
     if (err instanceof StateTransitionError) throw err;
     if (controller.signal.aborted) return await markInterrupted();
     return await fail(errMsg(err));
   }
+}
+
+/** True for the segment encoder's informational "resumed: reused N of M ..." line. */
+export function isResumeNote(message: string): boolean {
+  return /^resumed: reused \d+ of \d+ /.test(message);
 }
 
 /** Compute the batch status from final job states. */

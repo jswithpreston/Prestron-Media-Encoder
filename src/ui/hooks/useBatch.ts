@@ -21,6 +21,7 @@ import { probeBatch } from "../../core/probe/batchProbe.js";
 import { type EncodePlan } from "../../core/policy/planBuilder.js";
 import { openJournalStore } from "../../core/jobs/journalDb.js";
 import { scanOptionsForKind } from "../../cli/kinds.js";
+import type { AudioChoice } from "../../cli/config.js";
 import type { MediaKind } from "../../core/media/kind.js";
 import type { ProfileName } from "../../core/policy/profiles.js";
 import type { EncodeProgress } from "../../core/ffmpeg/progressParser.js";
@@ -80,6 +81,8 @@ export interface BatchState {
 
 export interface BatchOptions {
   kind?: MediaKind | null | undefined;
+  /** Audio recipe override (e.g. remembered for the folder); null = kind/config decides. */
+  audio?: AudioChoice | null | undefined;
   profile?: ProfileName | undefined;
   crfOverride?: number | undefined;
   presetOverride?: string | undefined;
@@ -89,6 +92,8 @@ export interface BatchOptions {
   ffmpegPath?: string | undefined;
   ffprobePath?: string | undefined;
   mouseEnabled?: boolean | undefined;
+  /** Kind option ids chosen in the picker (see KIND_PRESETS[kind].options). */
+  kindOptions?: readonly string[] | undefined;
 }
 
 export interface UseBatchReturn {
@@ -126,6 +131,9 @@ function toNormalized(o: BatchOptions, profileOverride?: ProfileName): Normalize
     namingTemplate: null,
     branding: o.brandingEnabled !== false,
     kind: o.kind ?? null,
+    audio: o.audio ?? null,
+    resumable: null,
+    options: o.kind ? [...(o.kindOptions ?? [])] : [],
   };
 }
 
@@ -227,7 +235,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
         let scanResult = await scanDirectory(rootDir, scanOptionsForKind(scanKind));
         // No kind chosen yet and no video files: a music folder, so look for audio files instead.
         if (scanKind === null && scanResult.files.length === 0) {
-          const audioScan = await scanDirectory(rootDir, { mediaClass: "audio" });
+          const audioScan = await scanDirectory(rootDir, scanOptionsForKind("music"));
           if (audioScan.files.length > 0) scanResult = audioScan;
         }
 
@@ -382,7 +390,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           setState((s) => ({ ...s, recoveryMessages: recMsgs }));
         }
 
-        const disk = await checkDiskPerOutputDir(runFiles);
+        const disk = await checkDiskPerOutputDir(runFiles, options.resumable);
         if (!disk.ok) throw new Error(disk.failure ?? "Insufficient disk space");
 
         const summary = await runBatch({
@@ -396,6 +404,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           controller,
           runner: execaRunner,
           verifiablePartials: session.recovery.verifiablePartials,
+          resumable: options.resumable,
           events: {
             onFileStart: (i) => {
               const idx = indexMap[i];

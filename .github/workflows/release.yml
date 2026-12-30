@@ -60,10 +60,38 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run full check suite
+      # The same checks as the "prepublishOnly" script, as explicit steps, so that the
+      # publish step below can run with --ignore-scripts and upload exactly the dist/
+      # that was built and verified here (no rebuild inside "npm publish").
+      - name: Typecheck, lint and unit tests
         env:
           PRESTRON_REQUIRE_FFMPEG: "1"
-        run: npm run prepublishOnly
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify built package
+        run: |
+          head -1 dist/bin/prestron.js | grep -q '#!/usr/bin/env node' || \
+            { echo "ERROR: shebang missing from dist/bin/prestron.js" >&2; exit 1; }
+          test -x dist/bin/prestron.js || \
+            { echo "ERROR: dist/bin/prestron.js is not executable" >&2; exit 1; }
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          node dist/bin/prestron.js --version | grep -qF "v${PKG_VERSION}" || \
+            { echo "ERROR: dist/bin/prestron.js --version does not report ${PKG_VERSION}" >&2; exit 1; }
+          # The tarball must contain the built CLI (and no source maps).
+          FILES=$(npm pack --dry-run --json --ignore-scripts | node -e \
+            "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)[0].files.map(f=>f.path).join('\\n')))")
+          echo "${FILES}" | grep -qx 'dist/bin/prestron.js' || \
+            { echo "ERROR: dist/bin/prestron.js missing from the package" >&2; exit 1; }
+          if echo "${FILES}" | grep -q '\.map$'; then
+            echo "ERROR: source maps would be published" >&2; exit 1
+          fi
+          echo "Built package verified (${PKG_VERSION})"
 
       - name: Verify tag version matches package.json
         env:
@@ -82,20 +110,32 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
-          # Any hyphenated prerelease suffix (alpha, beta, rc) -> alpha dist-tag;
-          # a clean release (e.g. v0.1.0) -> latest.
-          if echo "${REF_NAME}" | grep -qE -- '-(alpha|beta|rc)'; then
+          # -alpha -> "alpha"; -beta / -rc release candidates -> "next";
+          # a clean release (e.g. v1.0.0) -> "latest".
+          if echo "${REF_NAME}" | grep -qE -- '-alpha'; then
             echo "tag=alpha" >> "$GITHUB_OUTPUT"
+          elif echo "${REF_NAME}" | grep -qE -- '-(beta|rc)'; then
+            echo "tag=next" >> "$GITHUB_OUTPUT"
           else
             echo "tag=latest" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Use npm 11.5.1 or newer (needed for Trusted Publishing)
+        run: |
+          npm install -g "npm@^11.5.1"
+          npm --version
+
       - name: Publish to npm with provenance
         # NPM_TOKEN is kept for now. Once npm Trusted Publishing is configured
-        # for this repository/workflow on npmjs.com (needs npm >= 11.5.1), delete
+        # for this repository/workflow on npmjs.com (npm >= 11.5.1 is installed above), delete
         # the NODE_AUTH_TOKEN line below and the NPM_TOKEN secret; id-token: write
         # is already granted.
         env:
           NPM_TAG: ${{ steps.tag.outputs.tag }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --tag "${NPM_TAG}"
+        # --ignore-scripts: dist/ was built and verified in the steps above, and the only
+        # publish lifecycle script ("prepublishOnly") just repeats those checks and the
+        # build. Skipping it publishes the verified artifact and runs no package scripts
+        # while the npm credential is in the environment. (There is no prepack/prepare/
+        # postpack script; if one is added, run it in an explicit step above.)
+        run: npm publish --provenance --access public --tag "${NPM_TAG}" --ignore-scripts
