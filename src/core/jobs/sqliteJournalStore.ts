@@ -686,6 +686,22 @@ class SqliteJournalStore implements JournalStore {
     return info.changes > 0;
   }
 
+  getBatchesForRoot(rootPath: string): Batch[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM batches WHERE root_path = ? ORDER BY created_at, rowid`)
+      .all(rootPath) as Record<string, unknown>[];
+    return rows.map(rowToBatch);
+  }
+
+  deleteBatchIfEmpty(id: string): boolean {
+    const info = this.db
+      .prepare(
+        `DELETE FROM batches WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE batch_id = ?)`,
+      )
+      .run(id, id);
+    return info.changes > 0;
+  }
+
   close(): void {
     this.db.close();
   }
