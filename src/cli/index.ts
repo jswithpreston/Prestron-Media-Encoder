@@ -11,4 +11,6 @@ export { makeReportCommand } from "./report.js";
 export { makeProfilesCommand } from "./profiles.js";
 export { makeStatusCommand } from "./status.js";
 export { makeVerifyCommand } from "./verify.js";
+export { makeConfigCommand } from "./configCommand.js";
+export { makeCompletionCommand } from "./completion.js";
 export { ExitError } from "./errors.js";

@@ -7,6 +7,11 @@
 import { PROFILES, PRESETS, type ProfileName } from "../core/policy/profiles.js";
 import { MEDIA_KINDS, isMediaKind, type MediaKind } from "../core/media/kind.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
+import { AUDIO_CHOICES, type AudioChoice } from "./config.js";
+
+function isAudioChoice(v: unknown): v is AudioChoice {
+  return typeof v === "string" && (AUDIO_CHOICES as readonly string[]).includes(v);
+}
 
 export interface NormalizedOptions {
   /** "auto" lets the classifier choose. */
@@ -19,6 +24,8 @@ export interface NormalizedOptions {
   branding: boolean;
   /** Chosen media kind (applies the kind preset); null = classifier decides. */
   kind: MediaKind | null;
+  /** Audio recipe override; null = the kind preset (or config) decides. */
+  audio: AudioChoice | null;
 }
 
 export const DEFAULT_OPTIONS: NormalizedOptions = {
@@ -30,6 +37,7 @@ export const DEFAULT_OPTIONS: NormalizedOptions = {
   namingTemplate: null,
   branding: true,
   kind: null,
+  audio: null,
 };
 
 export interface RawOptionFlags {
@@ -42,6 +50,7 @@ export interface RawOptionFlags {
   namingTemplate?: string | undefined;
   /** commander's `--no-branding` yields `branding: false`. */
   branding?: boolean | undefined;
+  audio?: string | undefined;
 }
 
 const PRESET_NAMES: readonly string[] = [...PRESETS];
@@ -52,6 +61,12 @@ export function validateFlags(raw: RawOptionFlags): void {
     throw new ExitError(
       EXIT_USAGE,
       `Error: --kind must be one of ${MEDIA_KINDS.join(", ")}, got "${raw.kind}".`,
+    );
+  }
+  if (raw.audio !== undefined && !isAudioChoice(raw.audio)) {
+    throw new ExitError(
+      EXIT_USAGE,
+      `Error: --audio must be one of ${AUDIO_CHOICES.join(", ")}, got "${raw.audio}".`,
     );
   }
   if (raw.crf !== undefined) {
@@ -94,6 +109,7 @@ export function normalizeOptions(
     namingTemplate: raw.namingTemplate ?? base.namingTemplate,
     branding: raw.branding ?? base.branding,
     kind: raw.kind !== undefined && isMediaKind(raw.kind) ? raw.kind : base.kind,
+    audio: isAudioChoice(raw.audio) ? raw.audio : base.audio,
   };
 }
 
@@ -133,6 +149,7 @@ export function parseStoredOptions(json: string | undefined): NormalizedOptions 
     namingTemplate: str(o["namingTemplate"]),
     branding: (o["branding"] ?? o["brandingEnabled"]) !== false,
     kind: typeof o["kind"] === "string" && isMediaKind(o["kind"]) ? o["kind"] : null,
+    audio: isAudioChoice(o["audio"]) ? o["audio"] : null,
   };
 }
 

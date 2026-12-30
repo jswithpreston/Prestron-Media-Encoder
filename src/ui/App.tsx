@@ -58,6 +58,8 @@ import { ResultsTable, type FileResult } from "./components/ResultsTable.js";
 import { FilesScreen } from "./components/FilesScreen.js";
 import { InfoScreen } from "./components/InfoScreen.js";
 import { SettingsScreen, DEFAULT_SETTINGS, type Settings } from "./screens/SettingsScreen.js";
+import type { RememberedOptions } from "../cli/folderMemory.js";
+import { memoryForKindChoice, sessionDefaults, sessionKindNote } from "./sessionDefaults.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -69,6 +71,16 @@ export interface AppProps {
   mouseEnabled?: boolean;
   ffmpegPath?: string;
   ffprobePath?: string;
+  /**
+   * Per-folder memory (last kind and options chosen for a folder). Absent =
+   * nothing is restored or remembered (tests).
+   */
+  folderMemory?: FolderMemoryAccess | undefined;
+}
+
+export interface FolderMemoryAccess {
+  load: (root: string) => RememberedOptions | null;
+  save: (root: string, opts: RememberedOptions) => void;
 }
 
 interface StaticItem {
@@ -100,19 +112,39 @@ export function App({
   mouseEnabled = true,
   ffmpegPath = "ffmpeg",
   ffprobePath = "ffprobe",
+  folderMemory,
 }: AppProps): React.ReactElement {
   const { exit } = useApp();
   const terminalSize = useTerminalSize();
   const termCaps = detectTerminal();
 
+  // Startup defaults: folder memory > config [defaults] > built-in.
+  const [initial] = useState(() => sessionDefaults(folderMemory?.load(initialRootDir) ?? null));
+
   const [rootDir, setRootDir] = useState(initialRootDir);
   const [ffmpegCaps, setFfmpegCaps] = useState<FfmpegCapabilities | null>(null);
-  const [currentProfile, setCurrentProfile] = useState<ProfileName>("auto");
-  const [currentKind, setCurrentKind] = useState<MediaKind | null>(null);
+  const [currentProfile, setCurrentProfile] = useState<ProfileName>(initial.profile);
+  const [currentKind, setCurrentKind] = useState<MediaKind | null>(initial.kind);
+  const [currentAudio, setCurrentAudio] = useState(initial.audio);
   const [settings, setSettings] = useState<Settings>({
     ...DEFAULT_SETTINGS,
     mouseEnabled,
+    brandingEnabled: initial.branding,
+    crfOverride: initial.crf,
+    presetOverride: initial.preset,
   });
+
+  /** Remember choices for a folder; never let a write failure reach the UI. */
+  const remember = useCallback(
+    (root: string, opts: RememberedOptions) => {
+      try {
+        folderMemory?.save(root, opts);
+      } catch {
+        /* best effort */
+      }
+    },
+    [folderMemory],
+  );
 
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
   const [selectedInfoIndex, setSelectedInfoIndex] = useState<number>(0);
@@ -129,6 +161,7 @@ export function App({
 
   const batchOptions = {
     kind: currentKind,
+    audio: currentAudio,
     profile: currentProfile,
     crfOverride: settings.crfOverride ?? undefined,
     presetOverride: settings.presetOverride === "auto" ? undefined : settings.presetOverride,
@@ -244,7 +277,18 @@ export function App({
       const top = suggestKinds(
         batchState.files.map((f) => ({ path: f.path, mediaInfo: f.mediaInfo, episode: f.episode })),
       )[0];
-      if (top && batchState.files.some((f) => f.mediaInfo !== null)) {
+      const note = sessionKindNote(
+        currentKind,
+        initial.kindSource,
+        currentKind !== null ? getKindPreset(currentKind).label : "",
+      );
+      if (note !== null) {
+        appendLog(() => (
+          <Box>
+            <Text dimColor>{note}</Text>
+          </Box>
+        ));
+      } else if (top && batchState.files.some((f) => f.mediaInfo !== null)) {
         appendLog(() => (
           <Box>
             <Text dimColor>
@@ -344,9 +388,44 @@ export function App({
             <Text dimColor>&gt; /scan {resolved}</Text>
           </Box>
         ));
-        const scannedFiles = await startScan(resolved);
+        // A different folder: restore what was remembered for it, if anything.
+        const mem = resolved !== rootDir ? (folderMemory?.load(resolved) ?? null) : null;
+        const restored = mem?.kind != null ? sessionDefaults(mem) : null;
+        let profile = currentProfile;
+        if (restored?.kind) {
+          const k = restored.kind;
+          profile = restored.profile;
+          setCurrentKind(k);
+          setCurrentProfile(profile);
+          setCurrentAudio(restored.audio);
+          setSettings((s) => ({
+            ...s,
+            crfOverride: restored.crf,
+            presetOverride: restored.preset,
+            brandingEnabled: restored.branding,
+          }));
+          const note = sessionKindNote(k, "memory", getKindPreset(k).label);
+          appendLog(() => (
+            <Box>
+              <Text dimColor>{note}</Text>
+            </Box>
+          ));
+        }
+        const scannedFiles = await startScan(resolved, restored?.kind ?? undefined);
         if (ffmpegCaps) {
-          applyProfile(currentProfile, ffmpegCaps);
+          applyProfile(
+            profile,
+            ffmpegCaps,
+            restored
+              ? {
+                  kind: restored.kind,
+                  audio: restored.audio,
+                  crfOverride: restored.crf ?? undefined,
+                  presetOverride: restored.preset === "auto" ? undefined : restored.preset,
+                  brandingEnabled: restored.branding,
+                }
+              : undefined,
+          );
         }
         appendLog(() => (
           <StartupCard
@@ -360,7 +439,7 @@ export function App({
         scanBusyRef.current = false;
       }
     },
-    [startScan, ffmpegCaps, currentProfile, applyProfile, appendLog],
+    [startScan, ffmpegCaps, currentProfile, applyProfile, appendLog, folderMemory, rootDir],
   );
 
   const kindCandidates = useMemo(
@@ -387,6 +466,7 @@ export function App({
       const needRescan =
         batchState.files.length === 0 || (wantAudio ? haveVideo || !haveAudio : haveAudio);
       setSettings((s) => ({ ...s, crfOverride: choice.crf, presetOverride }));
+      remember(rootDir, memoryForKindChoice(choice));
       const planOverrides = {
         kind: choice.kind,
         crfOverride: choice.crf ?? undefined,
@@ -415,7 +495,7 @@ export function App({
         </Box>
       ));
     },
-    [ffmpegCaps, applyProfile, appendLog, startScan, rootDir, batchState.files],
+    [ffmpegCaps, applyProfile, appendLog, startScan, rootDir, batchState.files, remember],
   );
 
   /** Run an encode and always surface the outcome (results table or the error). */
@@ -1214,6 +1294,7 @@ export function App({
           if (arg) {
             if (arg === "auto" || arg in PROFILES) {
               setCurrentProfile(arg as ProfileName);
+              remember(rootDir, { profile: arg as ProfileName });
               if (ffmpegCaps) {
                 applyProfile(arg as ProfileName, ffmpegCaps);
               }
@@ -1342,7 +1423,7 @@ export function App({
         </Box>
       ));
     },
-    [handleSlashCommand, handleStartScan, ffmpegCaps, applyProfile, appendLog, rootDir],
+    [handleSlashCommand, handleStartScan, ffmpegCaps, applyProfile, appendLog, rootDir, remember],
   );
 
   // Ctrl+C Handling (exitOnCtrlC is disabled in Ink, so we own it):
@@ -1454,6 +1535,7 @@ export function App({
           currentProfile={currentProfile}
           onSelect={(p) => {
             setCurrentProfile(p);
+            remember(rootDir, { profile: p });
             if (ffmpegCaps) {
               applyProfile(p, ffmpegCaps);
             }
@@ -1474,6 +1556,11 @@ export function App({
           settings={settings}
           onSave={(s) => {
             setSettings(s);
+            remember(rootDir, {
+              crf: s.crfOverride,
+              preset: s.presetOverride === "auto" ? null : s.presetOverride,
+              branding: s.brandingEnabled,
+            });
             // Re-plan with the new settings; the hook's options ref is only
             // refreshed on the next render, so pass them explicitly.
             if (ffmpegCaps) {

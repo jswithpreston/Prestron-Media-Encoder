@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vitest/config";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -61,6 +62,15 @@ export default defineConfig({
     exclude: ["node_modules/**", "dist/**"],
     environment: "node",
     pool: "forks",
+    // Keep the user's real config.toml and folder memory out of unit tests.
+    env: {
+      PRESTRON_CONFIG: resolve(tmpdir(), `prestron-vitest-${String(process.pid)}`, "config.toml"),
+      PRESTRON_FOLDER_MEMORY: resolve(
+        tmpdir(),
+        `prestron-vitest-${String(process.pid)}`,
+        "folders.json",
+      ),
+    },
     coverage: {
       provider: "v8",
       include: ["src/core/**", "src/cli/**", "src/platform/**", "src/bin/**"],
