@@ -159,6 +159,11 @@ export interface MediaInfo {
    * codec "none"). Absent or "video" for ordinary video files.
    */
   mediaClass?: "video" | "audio" | undefined;
+  /**
+   * Audio-only files: true when the music tags live on the audio stream rather than the
+   * container (Ogg Opus/Vorbis). Encoders must then copy tags from the stream.
+   */
+  tagsOnAudioStream?: boolean | undefined;
 }
 
 export interface ProbeOptions {
@@ -461,6 +466,10 @@ function buildAudioOnlyInfo(i: AudioOnlyInput): MediaInfo {
   const rawFirst = i.streams.find((s) => s.codec_type === "audio") as
     { tags?: Record<string, string> | undefined } | undefined;
   const tags: Record<string, string> = { ...(rawFirst?.tags ?? {}), ...i.tags };
+  const MUSIC_KEYS = /^(title|artist|album|album_artist|track|disc|date|genre)$/i;
+  const hasMusicTag = (t: Record<string, string> | undefined): boolean =>
+    Object.keys(t ?? {}).some((k) => MUSIC_KEYS.test(k));
+  const tagsOnAudioStream = !hasMusicTag(i.tags) && hasMusicTag(rawFirst?.tags);
   const coverArt: VideoStreamRef[] = i.coverStreams.map((s) => ({
     index: s.index,
     codec: (s as { codec_name?: string }).codec_name ?? "unknown",
@@ -504,6 +513,7 @@ function buildAudioOnlyInfo(i: AudioOnlyInput): MediaInfo {
     coverArt,
     extraVideoStreams: [],
     mediaClass: "audio",
+    ...(tagsOnAudioStream ? { tagsOnAudioStream: true } : {}),
   };
 }
 

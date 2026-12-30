@@ -92,6 +92,8 @@ export interface BatchOptions {
   ffmpegPath?: string | undefined;
   ffprobePath?: string | undefined;
   mouseEnabled?: boolean | undefined;
+  /** Kind option ids chosen in the picker (see KIND_PRESETS[kind].options). */
+  kindOptions?: readonly string[] | undefined;
 }
 
 export interface UseBatchReturn {
@@ -131,6 +133,7 @@ function toNormalized(o: BatchOptions, profileOverride?: ProfileName): Normalize
     kind: o.kind ?? null,
     audio: o.audio ?? null,
     resumable: null,
+    options: o.kind ? [...(o.kindOptions ?? [])] : [],
   };
 }
 

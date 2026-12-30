@@ -37,7 +37,7 @@ import {
 } from "../core/segments/encoder.js";
 import { removeJobSegments } from "../core/segments/cleanup.js";
 import { DEFAULT_SEGMENT_SECS, segmentDirFor, shouldSegment } from "../core/segments/plan.js";
-import { applyKindToOptions, resolveAudioRecipe } from "./kinds.js";
+import { applyKindToOptions, kindOptionEffect, resolveAudioRecipe } from "./kinds.js";
 import { serializeOptions, type NormalizedOptions } from "./batchOptions.js";
 import { ExitError, EXIT_USAGE } from "./errors.js";
 
@@ -67,7 +67,13 @@ export function buildFilePlan(
   });
   const eff = applyKindToOptions(opts);
   const audioOverride = resolveAudioRecipe(eff);
+  const ko = kindOptionEffect(opts);
   return buildPlan(mediaInfo, classification, caps, {
+    ...(ko.subtitleLanguages ? { subtitleLanguages: ko.subtitleLanguages } : {}),
+    ...(ko.audioLanguageOrder ? { audioLanguageOrder: ko.audioLanguageOrder } : {}),
+    ...(ko.dropCommentary ? { dropCommentary: true } : {}),
+    ...(ko.tenBit !== undefined ? { tenBit: ko.tenBit } : {}),
+    ...(ko.coverArt ? { coverArt: ko.coverArt } : {}),
     ...(eff.profile !== "auto" ? { profileOverride: eff.profile } : {}),
     ...(eff.crf !== null ? { crfOverride: eff.crf } : {}),
     ...(eff.preset !== null ? { presetOverride: eff.preset } : {}),
@@ -190,6 +196,19 @@ export function findLatestBatch(store: JournalStore, rootDir: string): Batch | u
 // ---------------------------------------------------------------------------
 
 /**
+ * shouldSegment, plus the plan features the segmented final mux does not support yet:
+ * it maps every source audio track (`-map 1:a?`), so a plan that selects or reorders
+ * audio tracks (kind options such as audio-jpn-first / no-commentary) is encoded whole.
+ */
+export function segmentable(
+  plan: EncodePlan,
+  mediaInfo: MediaInfo,
+  resumable: boolean | null | undefined,
+): boolean {
+  return plan.audioStreams === undefined && shouldSegment(plan, mediaInfo, resumable);
+}
+
+/**
  * Check free space once per distinct output directory.
  *
  * Need per dir = sum of its sources (outputs are assumed no larger than sources), plus
@@ -206,7 +225,7 @@ export async function checkDiskPerOutputDir(
   for (const f of files) {
     const dir = f.plan.estimatedOutputDir;
     perDir.set(dir, (perDir.get(dir) ?? 0) + f.sourceSizeBytes);
-    if (shouldSegment(f.plan, f.mediaInfo, resumable)) {
+    if (segmentable(f.plan, f.mediaInfo, resumable)) {
       segPeak.set(dir, Math.max(segPeak.get(dir) ?? 0, f.sourceSizeBytes));
     }
   }
@@ -521,7 +540,7 @@ async function processFile(
 
   try {
     let encoded = false;
-    if (shouldSegment(plan, mediaInfo, o.resumable)) {
+    if (segmentable(plan, mediaInfo, o.resumable)) {
       const seg = await runSegmentedEncode({
         store,
         jobId,

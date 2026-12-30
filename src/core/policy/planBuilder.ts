@@ -16,6 +16,7 @@ import { lookupCompressionRatio } from "../estimation/heuristics.js";
 import { type Profile, type ProfileName, PROFILES, PRESETS } from "./profiles.js";
 import type { MediaKind } from "../media/kind.js";
 import { KIND_PRESETS, AUDIO_RECIPES, type AudioRecipe } from "../media/presets.js";
+import { isCommentaryTitle, languageMatches, normalizeLanguage } from "../media/languages.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,6 +50,17 @@ export interface PlanOptions {
   kind?: MediaKind | undefined;
   /** Audio recipe override (e.g. AUDIO_RECIPES.flac). Overrides the kind's audio recipe. */
   audioOverride?: AudioRecipe | undefined;
+  /**
+   * Keep only subtitle tracks in these languages (any ISO 639 spelling). Tracks without a
+   * language tag are kept. Undefined = keep every subtitle track.
+   */
+  subtitleLanguages?: readonly string[] | undefined;
+  /** Drop audio and subtitle tracks whose title marks them as commentary. */
+  dropCommentary?: boolean | undefined;
+  /** Audio tracks in these languages go first (in this order); the first becomes default. */
+  audioLanguageOrder?: readonly string[] | undefined;
+  /** false = 8-bit output pixel format. Default true (10-bit). */
+  tenBit?: boolean | undefined;
 }
 
 /** Audio part of a plan: transcode recipe and, for audio-only outputs, the muxer/extension. */
@@ -62,6 +74,17 @@ export interface AudioPlan {
   muxer?: string | undefined;
   /** Output extension without dot for audio-only outputs. */
   ext?: string | undefined;
+}
+
+/** One output audio track, in output order (see EncodePlan.audioStreams). */
+export interface AudioSelection {
+  /** Source stream index. */
+  sourceIndex: number;
+  /**
+   * "default" marks this output track as the default one; "clear" removes the default flag
+   * the source track had (another track was made default). Absent = leave as in the source.
+   */
+  disposition?: "default" | "clear" | undefined;
 }
 
 export interface EncodePlan {
@@ -101,6 +124,18 @@ export interface EncodePlan {
    * re-encodes audio; absent means audio streams are copied.
    */
   audio?: AudioPlan | undefined;
+  /**
+   * Explicit audio track selection/order for video plans (language order, commentary
+   * dropped). Absent = every audio track in source order (`-map 0:a?`).
+   */
+  audioStreams?: AudioSelection[] | undefined;
+  /** Number of audio streams the output is expected to contain (video plans). */
+  expectedAudioCount?: number | undefined;
+  /**
+   * Audio-only plans: copy tags from the source's first audio stream instead of the
+   * container (Ogg/Opus/Vorbis sources keep their tags on the stream).
+   */
+  tagsFromAudioStream?: boolean | undefined;
 }
 
 export type BrandingTag = "comment" | "encoding_tool";
@@ -160,47 +195,163 @@ const SUBTITLE_UNSUPPORTED_IN_MKV = new Set([
   "unknown",
 ]);
 
+/** User choices that remove subtitle tracks (kind options). */
+export interface SubtitleFilter {
+  /** Keep only these languages (untagged tracks are kept). */
+  languages?: readonly string[] | undefined;
+  /** Drop tracks titled as commentary. */
+  dropCommentary?: boolean | undefined;
+}
+
 /** Decide what to do with each subtitle stream for a Matroska output. */
-export function planSubtitles(mediaInfo: MediaInfo): {
+export function planSubtitles(
+  mediaInfo: MediaInfo,
+  filter: SubtitleFilter = {},
+): {
   actions: SubtitleAction[];
   dropped: DroppedStream[];
   warnings: string[];
+  /** Tracks removed by the user's filter (for plan reasons). */
+  filtered: string[];
 } {
   const actions: SubtitleAction[] = [];
   const dropped: DroppedStream[] = [];
   const warnings: string[] = [];
+  const filtered: string[] = [];
+  const langs = filter.languages && filter.languages.length > 0 ? filter.languages : undefined;
   for (const sub of mediaInfo.subtitles) {
     const codec = sub.codec.toLowerCase();
-    if (SUBTITLE_UNSUPPORTED_IN_MKV.has(codec)) {
+    const label = `#${String(sub.index)}${sub.language ? ` (${sub.language})` : ""}`;
+    if (filter.dropCommentary && isCommentaryTitle(sub.title)) {
+      actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "drop" });
+      filtered.push(`Subtitle ${label} dropped: commentary track`);
+    } else if (
+      langs &&
+      normalizeLanguage(sub.language) !== null &&
+      !languageMatches(sub.language, langs)
+    ) {
+      // Untagged / "und" tracks are kept: their language is unknown.
+      actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "drop" });
+      filtered.push(`Subtitle ${label} dropped: not in ${langs.join(", ")}`);
+    } else if (SUBTITLE_UNSUPPORTED_IN_MKV.has(codec)) {
       const reason = `subtitle codec '${sub.codec}' cannot be stored in Matroska`;
       actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "drop" });
       dropped.push({ index: sub.index, type: "subtitle", codec: sub.codec, reason });
       warnings.push(
         `Dropping subtitle stream #${String(sub.index)}${sub.language ? ` (${sub.language})` : ""}: ${reason}.`,
       );
-    } else if (SUBTITLE_CONVERT_TO_SRT.has(codec)) {
-      actions.push({
-        sourceIndex: sub.index,
-        codec: sub.codec,
-        action: "convert",
-        outputCodec: "srt",
-      });
-      warnings.push(
-        `Subtitle stream #${String(sub.index)} (${sub.codec}) will be converted to SRT (styling may be lost).`,
-      );
     } else {
-      actions.push({ sourceIndex: sub.index, codec: sub.codec, action: "copy" });
+      actions.push(keepOrConvert(sub.index, sub.codec, codec, warnings));
     }
   }
-  return { actions, dropped, warnings };
+  return { actions, dropped, warnings, filtered };
 }
 
-/** Pick the 10-bit pixel format family matching the source chroma subsampling. */
-export function chooseOutputPixFmt(srcPixFmt: string): Profile["pixFmt"] {
+function keepOrConvert(
+  index: number,
+  rawCodec: string,
+  codec: string,
+  warnings: string[],
+): SubtitleAction {
+  if (SUBTITLE_CONVERT_TO_SRT.has(codec)) {
+    warnings.push(
+      `Subtitle stream #${String(index)} (${rawCodec}) will be converted to SRT (styling may be lost).`,
+    );
+    return { sourceIndex: index, codec: rawCodec, action: "convert", outputCodec: "srt" };
+  }
+  return { sourceIndex: index, codec: rawCodec, action: "copy" };
+}
+
+/** User choices that reorder or remove audio tracks (kind options). */
+export interface AudioFilter {
+  /**
+   * Non-commentary tracks in these languages first, in order; the first output track
+   * becomes the default.
+   */
+  languageOrder?: readonly string[] | undefined;
+  /** Drop tracks titled as commentary. */
+  dropCommentary?: boolean | undefined;
+}
+
+/**
+ * Select and order the audio tracks of a video file. Returns undefined when the result
+ * is the source as-is (every track, source order, dispositions untouched), so plans keep
+ * the plain `-map 0:a?`. Never drops every track: if the filter would, all are kept.
+ */
+export function planAudioStreams(
+  mediaInfo: MediaInfo,
+  filter: AudioFilter = {},
+): { streams: AudioSelection[] | undefined; reasons: string[]; warnings: string[] } {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+  const all = mediaInfo.audio;
+  if (all.length === 0) return { streams: undefined, reasons, warnings };
+  const label = (a: (typeof all)[number]): string =>
+    `#${String(a.index)}${a.language ? ` (${a.language})` : ""}`;
+
+  let kept = all;
+  if (filter.dropCommentary) {
+    const rest = all.filter((a) => !isCommentaryTitle(a.title));
+    if (rest.length === 0) {
+      warnings.push("Every audio track is titled as commentary; keeping them all.");
+    } else {
+      for (const a of all) {
+        if (!rest.includes(a)) reasons.push(`Audio ${label(a)} dropped: commentary track`);
+      }
+      kept = rest;
+    }
+  }
+
+  const order = filter.languageOrder ?? [];
+  let ordered = kept;
+  let makeDefault: (typeof all)[number] | undefined;
+  if (order.length > 0) {
+    const first: typeof all = [];
+    for (const lang of order) {
+      for (const a of kept) {
+        // Commentary tracks are never promoted (they stay where they were).
+        if (
+          !first.includes(a) &&
+          !isCommentaryTitle(a.title) &&
+          languageMatches(a.language, [lang])
+        )
+          first.push(a);
+      }
+    }
+    if (first.length === 0) {
+      reasons.push(`No audio track in ${order.join(", ")}; audio order unchanged`);
+    } else {
+      ordered = [...first, ...kept.filter((a) => !first.includes(a))];
+      makeDefault = first[0];
+      if (makeDefault) reasons.push(`Audio ${label(makeDefault)} first and default`);
+    }
+  }
+
+  const unchanged =
+    ordered.length === all.length &&
+    ordered.every((a, i) => a === all[i]) &&
+    (makeDefault === undefined || makeDefault.isDefault);
+  if (unchanged) return { streams: undefined, reasons, warnings };
+
+  const streams: AudioSelection[] = ordered.map((a) => {
+    if (makeDefault !== undefined) {
+      if (a === makeDefault) return { sourceIndex: a.index, disposition: "default" };
+      if (a.isDefault) return { sourceIndex: a.index, disposition: "clear" };
+    }
+    return { sourceIndex: a.index };
+  });
+  return { streams, reasons, warnings };
+}
+
+/**
+ * Pick the pixel format family matching the source chroma subsampling: 10-bit by default,
+ * 8-bit when `tenBit` is false.
+ */
+export function chooseOutputPixFmt(srcPixFmt: string, tenBit = true): Profile["pixFmt"] {
   const f = srcPixFmt.toLowerCase();
-  if (f.includes("444") || f.startsWith("gbr")) return "yuv444p10le";
-  if (f.includes("422")) return "yuv422p10le";
-  return "yuv420p10le";
+  const family =
+    f.includes("444") || f.startsWith("gbr") ? "444" : f.includes("422") ? "422" : "420";
+  return `yuv${family}p${tenBit ? "10le" : ""}`;
 }
 
 /**
@@ -387,6 +538,7 @@ function buildAudioPlan(
     kind,
     mediaClass: "audio",
     audio,
+    ...(mediaInfo.tagsOnAudioStream ? { tagsFromAudioStream: true } : {}),
   };
 }
 
@@ -479,14 +631,18 @@ export function buildPlan(
   }
 
   // Keep the source chroma family (4:2:2 / 4:4:4) instead of silently downsampling
-  const pixFmt = chooseOutputPixFmt(mediaInfo.video.pixFmt);
+  const tenBit = options?.tenBit !== false;
+  const pixFmt = chooseOutputPixFmt(mediaInfo.video.pixFmt, tenBit);
   let pixFmtWarning: string | undefined;
   if (pixFmt !== profile.pixFmt) {
     profile = { ...profile, pixFmt };
-    pixFmtWarning =
-      `Source chroma is ${pixFmt.includes("444") ? "4:4:4" : "4:2:2"} — keeping it (${pixFmt}); ` +
-      "output may not play on hardware decoders that only support 4:2:0.";
+    if (!pixFmt.startsWith("yuv420")) {
+      pixFmtWarning =
+        `Source chroma is ${pixFmt.includes("444") ? "4:4:4" : "4:2:2"} — keeping it (${pixFmt}); ` +
+        "output may not play on hardware decoders that only support 4:2:0.";
+    }
   }
+  if (!tenBit) reasons.push(`8-bit output (${pixFmt})`);
 
   // --- Video action ---
   let videoAction: VideoAction = "encode";
@@ -584,8 +740,18 @@ export function buildPlan(
   }
 
   // --- Streams: subtitles, cover art, extra video ---
-  const subPlan = planSubtitles(mediaInfo);
+  const subPlan = planSubtitles(mediaInfo, {
+    languages: options?.subtitleLanguages,
+    dropCommentary: options?.dropCommentary,
+  });
   warnings.push(...subPlan.warnings);
+  reasons.push(...subPlan.filtered);
+  const audioSel = planAudioStreams(mediaInfo, {
+    languageOrder: options?.audioLanguageOrder,
+    dropCommentary: options?.dropCommentary,
+  });
+  reasons.push(...audioSel.reasons);
+  warnings.push(...audioSel.warnings);
   const droppedStreams: DroppedStream[] = [...subPlan.dropped];
   const copyVideoStreams: CopyVideoStream[] = [
     ...(options?.coverArt === "drop" ? [] : (mediaInfo.coverArt ?? [])).map((c) => ({
@@ -666,5 +832,7 @@ export function buildPlan(
     expectedAttachmentCount: mediaInfo.attachmentCount,
     ...(options?.kind ? { kind: options.kind } : {}),
     ...(audioPlan ? { audio: audioPlan } : {}),
+    ...(audioSel.streams ? { audioStreams: audioSel.streams } : {}),
+    expectedAudioCount: audioSel.streams?.length ?? mediaInfo.audio.length,
   };
 }

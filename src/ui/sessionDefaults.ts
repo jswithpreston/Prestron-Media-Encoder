@@ -10,7 +10,7 @@
 import { PRESETS, type Preset, type ProfileName } from "../core/policy/profiles.js";
 import type { MediaKind } from "../core/media/kind.js";
 import { getActiveConfig, type AudioChoice, type PrestronConfig } from "../cli/config.js";
-import { kindSettings } from "../cli/kinds.js";
+import { kindOptionEffect, kindSettings } from "../cli/kinds.js";
 import type { RememberedOptions } from "../cli/folderMemory.js";
 
 export interface SessionDefaults {
@@ -21,6 +21,8 @@ export interface SessionDefaults {
   crf: number | null;
   preset: Preset | "auto";
   branding: boolean;
+  /** Kind option ids (only kept with a remembered kind). */
+  kindOptions: string[];
 }
 
 function asPreset(p: string | null | undefined): Preset | "auto" {
@@ -42,6 +44,7 @@ export function sessionDefaults(
     crf: remembered?.crf ?? null,
     preset: asPreset(remembered?.preset),
     branding: remembered?.branding ?? d.branding ?? true,
+    kindOptions: rememberedKind !== null ? [...(remembered?.options ?? [])] : [],
   };
 }
 
@@ -58,19 +61,23 @@ export function sessionKindNote(
 }
 
 /**
- * What to remember after a kind is picked: the kind itself, and a CRF only
- * when a suggestion changed it from the kind's default (so later config
- * edits still apply). Profile and preset reset to "follow the kind".
+ * What to remember after a kind is picked: the kind, its option ids, and a CRF
+ * only when it differs from what the kind and its options give (so later
+ * config edits still apply). Profile and preset reset to "follow the kind".
  */
 export function memoryForKindChoice(
-  choice: { kind: MediaKind; crf: number | null },
+  choice: { kind: MediaKind; crf: number | null; options?: readonly string[] | undefined },
   cfg: PrestronConfig = getActiveConfig(),
 ): RememberedOptions {
   const base = kindSettings(choice.kind, cfg);
+  const options = [...(choice.options ?? [])];
+  const effectCrf = kindOptionEffect({ kind: choice.kind, options }).crf;
+  const expected = effectCrf ?? base.crf;
   return {
     kind: choice.kind,
     profile: "auto",
-    crf: choice.crf !== base.crf ? choice.crf : null,
+    crf: choice.crf !== expected ? choice.crf : null,
     preset: null,
+    options,
   };
 }

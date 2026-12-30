@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { MEDIA_KINDS, isMediaKind } from "../../../../src/core/media/kind.js";
-import { KIND_PRESETS, listKindPresets } from "../../../../src/core/media/presets.js";
+import {
+  KIND_PRESETS,
+  listKindPresets,
+  resolveKindOptions,
+} from "../../../../src/core/media/presets.js";
 import { PROFILES } from "../../../../src/core/policy/profiles.js";
 import { suggestKind, type SuggestFileInfo } from "../../../../src/core/media/suggest.js";
 import type { MediaInfo } from "../../../../src/core/probe/index.js";
@@ -10,7 +14,16 @@ describe("KIND_PRESETS", () => {
     for (const k of MEDIA_KINDS) {
       expect(KIND_PRESETS[k].kind).toBe(k);
       expect(KIND_PRESETS[k].label.length).toBeGreaterThan(0);
-      expect(KIND_PRESETS[k].suggestions.length).toBeGreaterThan(0);
+      expect(KIND_PRESETS[k].options.length).toBeGreaterThan(0);
+      // Every option is reachable from the picker's 1-9 keys and ids are unique per kind.
+      expect(KIND_PRESETS[k].options.length).toBeLessThanOrEqual(9);
+      const ids = KIND_PRESETS[k].options.map((o) => o.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const o of KIND_PRESETS[k].options) {
+        expect(o.id).toMatch(/^[a-z0-9][a-z0-9-]*$/);
+        expect(o.label.length).toBeGreaterThan(0);
+        expect(Object.keys(o.apply).length).toBeGreaterThan(0);
+      }
     }
     expect(listKindPresets().map((p) => p.kind)).toEqual([...MEDIA_KINDS]);
   });
@@ -32,9 +45,48 @@ describe("KIND_PRESETS", () => {
     expect(KIND_PRESETS.music.profileId).toBeUndefined();
   });
 
+  it("every option crf/preset is valid", () => {
+    for (const p of listKindPresets()) {
+      for (const o of p.options) {
+        if (o.apply.crf !== undefined) {
+          expect(o.apply.crf).toBeGreaterThanOrEqual(0);
+          expect(o.apply.crf).toBeLessThanOrEqual(51);
+        }
+        if (o.apply.preset !== undefined) {
+          expect(["medium", "slow", "slower", "veryslow", "fast"]).toContain(o.apply.preset);
+        }
+      }
+    }
+  });
+
   it("isMediaKind guards", () => {
     expect(isMediaKind("anime")).toBe(true);
     expect(isMediaKind("podcast")).toBe(false);
+  });
+});
+
+describe("resolveKindOptions", () => {
+  it("merges effects in preset order and reports unknown ids", () => {
+    const r = resolveKindOptions("anime", ["no-commentary", "crf-17", "bogus", "subs-eng-jpn"]);
+    expect(r.ids).toEqual(["crf-17", "subs-eng-jpn", "no-commentary"]);
+    expect(r.unknown).toEqual(["bogus"]);
+    expect(r.effect).toEqual({
+      crf: 17,
+      subtitleLanguages: ["eng", "jpn"],
+      dropCommentary: true,
+    });
+  });
+
+  it("keeps only the last id of a group", () => {
+    const r = resolveKindOptions("anime", ["crf-17", "crf-22"]);
+    expect(r.ids).toEqual(["crf-22"]);
+    expect(r.effect.crf).toBe(22);
+    expect(resolveKindOptions("music", ["audio-flac", "audio-mp3"]).effect.audio).toBe("mp3");
+  });
+
+  it("deduplicates and handles no ids", () => {
+    expect(resolveKindOptions("movie", []).effect).toEqual({});
+    expect(resolveKindOptions("movie", ["8bit", "8bit"]).ids).toEqual(["8bit"]);
   });
 });
 

@@ -9,6 +9,7 @@ export { makeEncodeCommand } from "./encode.js";
 export { makeResumeCommand } from "./resume.js";
 export { makeReportCommand } from "./report.js";
 export { makeProfilesCommand } from "./profiles.js";
+export { makeKindsCommand } from "./kindsCommand.js";
 export { makeStatusCommand } from "./status.js";
 export { makeVerifyCommand } from "./verify.js";
 export { makeCleanCommand } from "./clean.js";

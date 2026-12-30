@@ -5,18 +5,31 @@
  * and suggestion engine can evolve without rippling through the UI.
  */
 
-import { KIND_PRESETS, AUDIO_RECIPES, type AudioRecipe } from "../core/media/presets.js";
+import {
+  KIND_PRESETS,
+  AUDIO_RECIPES,
+  resolveKindOptions,
+  type AudioRecipe,
+  type ResolvedKindOptions,
+} from "../core/media/presets.js";
 import { suggestKind } from "../core/media/suggest.js";
 import type { ParsedEpisode } from "../core/scanner/episodeParser.js";
 import type { MediaInfo } from "../core/probe/index.js";
-import { MEDIA_KINDS, isMediaKind, type KindPreset, type MediaKind } from "../core/media/kind.js";
+import {
+  MEDIA_KINDS,
+  isMediaKind,
+  type KindOption,
+  type KindOptionEffect,
+  type KindPreset,
+  type MediaKind,
+} from "../core/media/kind.js";
 import { PROFILES, PRESETS } from "../core/policy/profiles.js";
 import type { ScanOptions } from "../core/scanner/index.js";
 import type { NormalizedOptions } from "./batchOptions.js";
 import { getActiveConfig, kindConfig, type AudioChoice, type PrestronConfig } from "./config.js";
 
 export { MEDIA_KINDS, isMediaKind };
-export type { KindPreset, MediaKind };
+export type { KindOption, KindOptionEffect, KindPreset, MediaKind };
 
 let presetTable: Record<MediaKind, KindPreset> = KIND_PRESETS;
 
@@ -31,6 +44,37 @@ export function getKindPreset(kind: MediaKind): KindPreset {
 
 export function listKindPresets(): KindPreset[] {
   return MEDIA_KINDS.map((k) => presetTable[k]);
+}
+
+/** Resolve option ids for a kind against the active preset table. */
+export function resolveOptionIds(kind: MediaKind, ids: readonly string[]): ResolvedKindOptions {
+  return resolveKindOptions(kind, ids, presetTable);
+}
+
+/** The merged effect of the options chosen in `opts` ({} without a kind). */
+export function kindOptionEffect(
+  opts: Pick<NormalizedOptions, "kind" | "options">,
+): KindOptionEffect {
+  if (opts.kind === null || opts.options.length === 0) return {};
+  return resolveOptionIds(opts.kind, opts.options).effect;
+}
+
+/**
+ * Check option ids for a kind. Returns an error message, or null when every id is valid.
+ * Ids without a kind are an error: options belong to a kind.
+ */
+export function kindOptionsError(kind: MediaKind | null, ids: readonly string[]): string | null {
+  if (ids.length === 0) return null;
+  if (kind === null) {
+    return `Error: --option needs a media kind (--kind ${MEDIA_KINDS.join("|")}); see "prestron kinds".`;
+  }
+  const { unknown } = resolveOptionIds(kind, ids);
+  if (unknown.length === 0) return null;
+  const valid = getKindPreset(kind).options.map((o) => o.id);
+  return (
+    `Error: unknown option${unknown.length > 1 ? "s" : ""} for kind ${kind}: ${unknown.join(", ")}. ` +
+    `Valid: ${valid.join(", ") || "(none)"}.`
+  );
 }
 
 export interface KindCandidate {
@@ -118,8 +162,9 @@ export function resolveAudioRecipe(
 
 /**
  * Fill in everything the user did not set explicitly (profile "auto", crf /
- * preset / naming template null) from config `[kinds.<kind>]` > `[defaults]`
- * > the kind preset. With no kind, only `[defaults]` applies.
+ * preset / audio / naming template null) from the chosen kind options >
+ * config `[kinds.<kind>]` > `[defaults]` > the kind preset. With no kind,
+ * only `[defaults]` applies.
  */
 export function applyKindToOptions(
   opts: NormalizedOptions,
@@ -138,21 +183,17 @@ export function applyKindToOptions(
   }
   const k = kindSettings(opts.kind, cfg);
   const kc = kindConfig(opts.kind, cfg);
+  // Kind options are the user's choice: below explicit flags, above config and preset.
+  const eff = kindOptionEffect(opts);
   return {
     ...opts,
     profile: opts.profile === "auto" ? k.profile : opts.profile,
-    crf: opts.crf ?? k.crf,
-    preset: opts.preset ?? k.preset,
-    namingTemplate: opts.namingTemplate ?? kc.naming_template ?? dc.naming_template ?? null,
+    crf: opts.crf ?? eff.crf ?? k.crf,
+    preset: opts.preset ?? validPreset(eff.preset) ?? k.preset,
+    audio: opts.audio ?? eff.audio ?? null,
+    namingTemplate:
+      opts.namingTemplate ?? eff.namingTemplate ?? kc.naming_template ?? dc.naming_template ?? null,
   };
-}
-
-/** Pull a CRF out of a suggestion tip such as "CRF 16 for archival". */
-export function suggestionCrf(tip: string): number | null {
-  const m = /\bCRF\s*(?:to\s*)?(\d{1,2})\b/i.exec(tip);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return n >= 0 && n <= 51 ? n : null;
 }
 
 /** Scanner options for a kind: music scans audio files, every other kind (or none) scans video. */

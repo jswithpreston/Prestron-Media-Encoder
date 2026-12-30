@@ -9,6 +9,9 @@
  *   6. the kind preset                                (filled in at plan time)
  *   7. built-in defaults
  *
+ * Kind option ids (`--option`) travel with the kind through layers 1-4; they
+ * are reset when the kind changes and validated against the final kind.
+ *
  * Layers 1-4 produce NormalizedOptions here. Layers 5-6 only fill what is
  * still unset (null / "auto"), in `applyKindToOptions` (src/cli/kinds.ts).
  * `defaults.kind` and `defaults.branding` are needed before planning, so they
@@ -22,6 +25,8 @@ import {
   type RawOptionFlags,
 } from "./batchOptions.js";
 import { getActiveConfig, type PrestronConfig } from "./config.js";
+import { ExitError, EXIT_USAGE } from "./errors.js";
+import { kindOptionsError, resolveOptionIds } from "./kinds.js";
 import type { RememberedOptions } from "./folderMemory.js";
 
 export type KindSource = "cli" | "batch" | "memory" | "config" | null;
@@ -63,7 +68,14 @@ export function resolveLayeredOptions(input: LayerInput): LayeredOptions {
     base = input.stored ?? builtin;
     if (input.stored?.kind != null) kindSource = "batch";
     if (input.memory) {
-      base = { ...base, ...definedOnly(input.memory) };
+      const kindChanged =
+        input.memory.kind !== undefined && (input.memory.kind ?? null) !== base.kind;
+      base = {
+        ...base,
+        // Option ids belong to a kind: a remembered kind without options starts clean.
+        ...(kindChanged ? { options: [] } : {}),
+        ...definedOnly(input.memory),
+      };
       if (input.memory.kind != null) kindSource = "memory";
     }
   }
@@ -75,6 +87,14 @@ export function resolveLayeredOptions(input: LayerInput): LayeredOptions {
     kindSource = "config";
   }
   if (options.kind === null) kindSource = null;
+  // Typed --option ids must be valid for the kind; remembered / stored ones that a newer
+  // version no longer offers are dropped quietly.
+  if (input.cli.option !== undefined) {
+    const err = kindOptionsError(options.kind, options.options);
+    if (err) throw new ExitError(EXIT_USAGE, err);
+  }
+  options.options =
+    options.kind === null ? [] : resolveOptionIds(options.kind, options.options).ids;
   return { options, kindSource };
 }
 
@@ -89,6 +109,7 @@ export function rememberableFromFlags(raw: RawOptionFlags): RememberedOptions {
   if (raw.audio !== undefined) out.audio = n.audio;
   if (raw.namingTemplate !== undefined) out.namingTemplate = n.namingTemplate;
   if (raw.branding !== undefined) out.branding = n.branding;
+  if (raw.option !== undefined) out.options = n.options;
   return out;
 }
 

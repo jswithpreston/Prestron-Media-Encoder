@@ -240,6 +240,38 @@ prestron encode ~/Videos/MusicVideos --kind musicVideo --yes
 prestron encode ~/Videos/MusicVideos --kind musicVideo --audio aac --yes   # for older devices
 ```
 
+**Kind options.** Each kind offers toggleable options; every one changes the plan. List them
+with `prestron kinds` (or `prestron kinds --json`), pick them in the TUI picker with the number
+keys, or pass them with `--option <id>` (repeatable). Options in one group replace each other
+(e.g. two CRF choices). They are stored with the batch (so `resume` reuses them) and remembered
+per folder.
+
+```bash
+prestron encode ~/Videos/Anime/Frieren --kind anime \
+  --option subs-eng-jpn --option audio-jpn-first --option no-commentary --yes
+prestron encode ~/Videos/Movies --kind movie --option crf-18 --option 8bit --yes
+prestron encode ~/Music/Albums --kind music --option audio-flac --option folders --yes
+```
+
+| Option ids (examples)                       | Effect                                                     |
+| ------------------------------------------- | ---------------------------------------------------------- |
+| `crf-17`, `crf-22`, `crf-20-slow`, ...      | CRF (and preset) alternatives                              |
+| `preset-medium`, `preset-slower`            | x265 preset                                                |
+| `subs-eng`, `subs-eng-jpn`                  | Keep only these subtitle languages (untagged ones kept)    |
+| `audio-jpn-first`, `audio-eng-first`        | Audio language order; the first track becomes the default  |
+| `no-commentary`                             | Drop audio and subtitle tracks titled as commentary        |
+| `audio-aac`, `audio-opus`, `audio-flac`,... | Audio codec                                                |
+| `8bit`                                      | 8-bit output instead of 10-bit                             |
+| `no-cover`                                  | Drop embedded cover art (music)                            |
+| `folders`, `folders-disc`                   | Music: `{album_artist}/{album}/{track:02} - {title}.{ext}` |
+
+Music folder templates create folders inside `Prestron-Encoded/`; every folder name is
+sanitized, tag values can never climb out of the output folder, and an empty tag becomes
+`Unknown`. Tags (title, artist, album, album_artist, track, disc, date, genre) are kept for
+every audio codec, including Ogg sources whose tags live on the stream. Any `--naming-template`
+may use `/` the same way. Plans that reorder or drop audio tracks are encoded in one pass (not
+in resumable segments) for now.
+
 Without `--kind`, the classifier picks a profile per file (movie, series, anime or
 conservative). See `prestron profiles` and [docs/profiles.md](docs/profiles.md).
 
@@ -256,7 +288,8 @@ prestron resume ~/Videos/Anime/Frieren --dry-run  # what would be re-queued (rea
 prestron resume ~/Videos/Anime/Frieren            # finish the batch
 ```
 
-- `resume` reuses the options stored with the batch (kind, profile, CRF, preset, ...). Flags you
+- `resume` reuses the options stored with the batch (kind, kind options, profile, CRF, preset,
+  ...). Flags you
   pass override them, except that the kind of an active batch cannot be switched mid-batch.
 - Done files are skipped. Interrupted or failed files are re-queued; a file that was cut off
   mid-encode starts again from the beginning (there is no mid-file resume yet).
@@ -397,6 +430,7 @@ prestron completion bash|zsh|fish
 | `--crf <n>`             | Override CRF (0–51)                                        |
 | `--preset <name>`       | Override x265 preset                                       |
 | `--audio <recipe>`      | `opus` \| `flac` \| `aac` \| `mp3` \| `copy`               |
+| `--option <id>`         | Kind option, repeatable (see `prestron kinds`)             |
 | `--naming-template <t>` | Output file naming template                                |
 | `--overwrite`           | Re-encode even if a verified output already exists         |
 | `--force`               | Encode even if source is already HEVC/AV1/VP9              |
