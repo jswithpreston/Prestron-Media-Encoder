@@ -267,6 +267,17 @@ describe("App: empty folder session", () => {
     r.unmount();
   }, 20000);
 
+  it("a key sent right after a panel opens never lands in the prompt", async () => {
+    const r = await start();
+    // No settle time: before the fix the prompt still took this key ("> s").
+    r.kb.write("/settings\r");
+    r.kb.write("s");
+    await waitForFrame(r.lastFrame, (f) => f.includes("Press s to save"));
+    await tick(100);
+    expect(r.lastFrame()).not.toMatch(/> s\b/);
+    r.unmount();
+  });
+
   it("mouse stays off when disabled by the caller", async () => {
     vi.mocked(terminal.enableMouse).mockClear();
     const r = await start({ mouseEnabled: false });

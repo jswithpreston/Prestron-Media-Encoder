@@ -147,7 +147,14 @@ export function App({
     [folderMemory],
   );
 
-  const [activePanel, setActivePanel] = useState<ActivePanel>(null);
+  const [activePanel, setActivePanelState] = useState<ActivePanel>(null);
+  // Set synchronously when a panel opens, so keys that arrive before the next render
+  // (fast typing, paste, scripts) go to the panel instead of the prompt.
+  const inputBlockedRef = useRef(false);
+  const setActivePanel = useCallback((p: ActivePanel) => {
+    inputBlockedRef.current = p !== null;
+    setActivePanelState(p);
+  }, []);
   const [selectedInfoIndex, setSelectedInfoIndex] = useState<number>(0);
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState("");
@@ -1665,6 +1672,7 @@ export function App({
         onCtrlC={handleCtrlC}
         onQuit={isEncoding ? undefined : quit}
         disabled={activePanel !== null || encodeCancelPrompt}
+        blockedRef={inputBlockedRef}
         history={commandHistory}
       />
 
