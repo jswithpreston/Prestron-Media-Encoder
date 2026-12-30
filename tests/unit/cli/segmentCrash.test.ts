@@ -20,6 +20,7 @@ vi.mock("../../../src/core/verify/index.js", async (orig) => ({
 vi.mock("../../../src/core/segments/probe.js", () => ({
   probeKeyframeCandidates: vi.fn(),
   probeStartUs: vi.fn(),
+  probeSegmentOrigin: vi.fn(),
   verifySegment: vi.fn(),
 }));
 
@@ -27,6 +28,7 @@ import { runEncode, type EncodeRunOptions } from "../../../src/core/ffmpeg/runne
 import { verifyOutput } from "../../../src/core/verify/index.js";
 import {
   probeKeyframeCandidates,
+  probeSegmentOrigin,
   probeStartUs,
   verifySegment,
 } from "../../../src/core/segments/probe.js";
@@ -45,6 +47,7 @@ const runEncodeMock = vi.mocked(runEncode);
 const verifyMock = vi.mocked(verifyOutput);
 const keyframesMock = vi.mocked(probeKeyframeCandidates);
 const startMock = vi.mocked(probeStartUs);
+const originMock = vi.mocked(probeSegmentOrigin);
 const segCheckMock = vi.mocked(verifySegment);
 
 const S = 1_000_000;
@@ -223,6 +226,8 @@ beforeEach(async () => {
   keyframesMock.mockResolvedValue([2 * S, 299 * S, 301 * S, 598 * S, 604 * S]);
   startMock.mockReset();
   startMock.mockResolvedValue(0);
+  originMock.mockReset();
+  originMock.mockResolvedValue({ videoStartUs: 0, firstOutUs: 0 });
   segCheckMock.mockReset();
   segCheckMock.mockImplementation(async (_r, _b, file) => ({
     ok: true,
@@ -485,6 +490,64 @@ describe("resume edge cases", () => {
     expect(s.results[0]?.status).toBe("done");
     expect(calls).toEqual({ segments: [], mux: 0, whole: 1 });
     expect(s.results[0]?.warnings?.join(" ")).toMatch(/not resumable.*keyframe scan failed/);
+  });
+
+  it("falls back to a whole-file encode when the video start probe fails", async () => {
+    originMock.mockRejectedValueOnce(new Error("no packets"));
+    const calls: Calls = { segments: [], mux: 0, whole: 0 };
+    installEncoder(calls);
+    const store = open();
+    const s = await runBatch(runOpts(store, newBatch(store), [makeFile()]));
+    expect(s.results[0]?.status).toBe("done");
+    expect(calls).toEqual({ segments: [], mux: 0, whole: 1 });
+    expect(s.results[0]?.warnings?.join(" ")).toMatch(/not resumable.*video start time probe/);
+    const job = store.findJobBySourcePath(join(root, "Movie.mkv"));
+    expect(store.getJobSegments(job?.id ?? "")).toEqual([]);
+  });
+
+  it("falls back to a whole-file encode (segments removed) when a cut is not frame-exact", async () => {
+    const calls: Calls = { segments: [], mux: 0, whole: 0 };
+    installEncoder(calls);
+    segCheckMock.mockImplementationOnce(async (_r, _b, file) => ({
+      ok: true,
+      sizeBytes: (await stat(file)).size,
+    }));
+    segCheckMock.mockResolvedValueOnce({
+      ok: false,
+      reason: "segment-boundary-overlap",
+      timing: true,
+    });
+    const store = open();
+    const s = await runBatch(runOpts(store, newBatch(store), [makeFile()]));
+    expect(s.results[0]?.status, s.results[0]?.error).toBe("done");
+    expect(calls).toEqual({ segments: [0, 1], mux: 0, whole: 1 });
+    expect(s.results[0]?.warnings?.join(" ")).toMatch(
+      /not resumable.*segment 1 was not cut frame-exactly.*segment-boundary-overlap/,
+    );
+    const job = store.findJobBySourcePath(join(root, "Movie.mkv"));
+    expect(store.getJobSegments(job?.id ?? "")).toEqual([]);
+    await expect(
+      stat(join(root, "Prestron-Encoded", ".prestron-segments", job?.id ?? "")),
+    ).rejects.toThrow();
+  });
+
+  it("passes segment 0 a -t measured from its first frame and exact span checks", async () => {
+    // Video starts 23 ms after the container start but lands at 0 on segment 0's timeline.
+    originMock.mockResolvedValue({ videoStartUs: 23_000, firstOutUs: 0 });
+    const calls: Calls = { segments: [], mux: 0, whole: 0 };
+    installEncoder(calls);
+    const store = open();
+    const s = await runBatch(runOpts(store, newBatch(store), [makeFile()]));
+    expect(s.results[0]?.status, s.results[0]?.error).toBe("done");
+    const segArgs = (name: string): string[] =>
+      runEncodeMock.mock.calls.map((c) => c[0]).find((a) => (a.at(-1) ?? "").includes(name)) ?? [];
+    const seg0 = segArgs("seg-0000");
+    const seg1 = segArgs("seg-0001");
+    expect(seg0[seg0.indexOf("-t") + 1]).toBe("298.976000"); // 299 - 0.023 - 0.001
+    expect(seg1[seg1.indexOf("-t") + 1]).toBe("299.000000");
+    expect(segCheckMock.mock.calls[0]?.[4]).toEqual({ firstUs: 0, maxLenUs: 298_977_000 });
+    expect(segCheckMock.mock.calls[1]?.[4]).toEqual({ firstUs: 0, maxLenUs: 299 * S });
+    expect(segCheckMock.mock.calls[2]?.[4]).toEqual({ firstUs: 0 });
   });
 
   it("keeps whole-file behaviour when not resumable (explicit off, or auto on short video)", async () => {

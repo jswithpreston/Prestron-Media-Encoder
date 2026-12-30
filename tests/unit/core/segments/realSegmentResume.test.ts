@@ -18,16 +18,15 @@ import { recoverFolder } from "../../../../src/core/jobs/recovery.js";
 import { createExecaRunner } from "../../../../src/platform/execaRunner.js";
 import { runBatch, type RunFile } from "../../../../src/cli/batchRunner.js";
 import { _resetForTesting } from "../../../../src/platform/signals.js";
-import type { FfmpegCapabilities } from "../../../../src/core/ffmpeg/capabilities.js";
+import {
+  detectCapabilities,
+  type FfmpegCapabilities,
+} from "../../../../src/core/ffmpeg/capabilities.js";
 import type { JournalStore } from "../../../../src/core/jobs/journalStore.js";
 
 const runner = createExecaRunner(120_000);
-const caps: FfmpegCapabilities = {
-  version: { major: 7, minor: 0, patch: 0, raw: "7.0" },
-  hasLibx265: true,
-  fpsModeFlag: "-fps_mode",
-  fpsModeValue: "passthrough",
-};
+// Detected from the real binary: the fps-mode flag (and segment support) depend on the version.
+let caps: FfmpegCapabilities;
 
 let available = false;
 let dir = "";
@@ -102,7 +101,9 @@ async function frameCount(file: string): Promise<number> {
 
 beforeAll(async () => {
   available = ffmpegUsable({ encoders: ["libx265"] });
-  if (available) dir = await mkdtemp(join(tmpdir(), "prestron-segreal-"));
+  if (!available) return;
+  caps = await detectCapabilities(runner, "ffmpeg");
+  dir = await mkdtemp(join(tmpdir(), "prestron-segreal-"));
 });
 
 afterAll(async () => {
