@@ -26,6 +26,7 @@ import { rememberableFromFlags, resolveLayeredOptions } from "../../../src/cli/o
 import { loadFolderMemory, saveFolderMemory } from "../../../src/cli/folderMemory.js";
 import { addPlanningOptions, explicitFlags, resolveFlowOptions } from "../../../src/cli/encode.js";
 import { buildFilePlan, segmentable } from "../../../src/cli/batchRunner.js";
+import { buildMuxArgs } from "../../../src/core/segments/args.js";
 import { formatKinds, listKinds, makeKindsCommand } from "../../../src/cli/kindsCommand.js";
 import { buildArgs } from "../../../src/core/ffmpeg/argBuilder.js";
 import { createSqliteJournalStore } from "../../../src/core/jobs/sqliteJournalStore.js";
@@ -240,7 +241,7 @@ describe("every kind option changes the plan or the ffmpeg args", () => {
     }
   }
 
-  it("audio-selecting plans are not segmented (the segment mux maps all audio)", () => {
+  it("audio-selecting plans stay segmentable; the mux maps the selected tracks", () => {
     const info = animeInfo();
     const opts = normalizeOptions({ kind: "anime", option: ["audio-jpn-first"] });
     const plan = buildFilePlan(
@@ -250,7 +251,15 @@ describe("every kind option changes the plan or the ffmpeg args", () => {
       opts,
     );
     expect(plan.audioStreams).toBeDefined();
-    expect(segmentable(plan, info, true)).toBe(false);
+    expect(segmentable(plan, info, true)).toBe(true);
+    const mux = buildMuxArgs(plan, "/tmp/list.txt", 0);
+    const maps = mux.flatMap((a, i) => (a === "-map" ? [mux[i + 1]] : []));
+    const audioMaps = maps.filter((m) => m !== undefined && /^1:\d+$/.test(m));
+    expect(audioMaps.slice(0, plan.audioStreams?.length)).toEqual(
+      (plan.audioStreams ?? []).map((a) => `1:${String(a.sourceIndex)}`),
+    );
+    expect(mux).not.toContain("1:a?");
+    expect(mux.join(" ")).toMatch(/-disposition:a:0 default/);
     const plain = buildFilePlan(
       { path: info.path, parentDir: "/media/anime", episode: null },
       info,

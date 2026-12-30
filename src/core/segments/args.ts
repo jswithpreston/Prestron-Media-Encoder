@@ -5,7 +5,12 @@
 
 import { resolve } from "node:path";
 import type { EncodePlan } from "../policy/planBuilder.js";
-import { audioCodecArgs, brandingArgs, videoEncodeArgs } from "../ffmpeg/argBuilder.js";
+import {
+  audioCodecArgs,
+  audioDispositionArgs,
+  brandingArgs,
+  videoEncodeArgs,
+} from "../ffmpeg/argBuilder.js";
 import { formatUs, type SegmentRange } from "./plan.js";
 
 const PREFIX = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", "-n"];
@@ -61,8 +66,10 @@ export function buildConcatList(
  * `-map` arguments for the source's audio (input 1). Kept separate so a plan-selected audio
  * track list can replace the blanket `1:a?` mapping in one place.
  */
-export function muxAudioMapArgs(_plan: EncodePlan): string[] {
-  return ["-map", "1:a?"];
+export function muxAudioMapArgs(plan: EncodePlan): string[] {
+  const sel = plan.audioStreams;
+  if (!sel) return ["-map", "1:a?"];
+  return sel.flatMap((a) => ["-map", `1:${String(a.sourceIndex)}`]);
 }
 
 /**
@@ -93,6 +100,7 @@ export function buildMuxArgs(plan: EncodePlan, listPath: string, firstStartUs: n
 
   if (plan.audio) args.push(...audioCodecArgs(plan.audio));
   else args.push("-c:a", "copy");
+  args.push(...audioDispositionArgs(plan));
   if (keptSubs) {
     keptSubs.forEach((sub, n) => {
       const codec = sub.action === "convert" ? (sub.outputCodec ?? "srt") : "copy";

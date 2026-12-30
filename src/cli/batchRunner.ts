@@ -196,16 +196,16 @@ export function findLatestBatch(store: JournalStore, rootDir: string): Batch | u
 // ---------------------------------------------------------------------------
 
 /**
- * shouldSegment, plus the plan features the segmented final mux does not support yet:
- * it maps every source audio track (`-map 1:a?`), so a plan that selects or reorders
- * audio tracks (kind options such as audio-jpn-first / no-commentary) is encoded whole.
+ * Whether this file is encoded in segments. Every plan feature is supported by the
+ * segmented final mux (it maps plan.audioStreams and their dispositions like buildArgs),
+ * so this is shouldSegment; kept as the single call site for future exclusions.
  */
 export function segmentable(
   plan: EncodePlan,
   mediaInfo: MediaInfo,
   resumable: boolean | null | undefined,
 ): boolean {
-  return plan.audioStreams === undefined && shouldSegment(plan, mediaInfo, resumable);
+  return shouldSegment(plan, mediaInfo, resumable);
 }
 
 /**
