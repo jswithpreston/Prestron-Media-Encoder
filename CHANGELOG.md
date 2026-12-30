@@ -8,6 +8,20 @@ configured (`npm run changeset`) so entries can be generated on release.
 
 ## Unreleased
 
+### Added
+
+- Config file `~/.config/prestron/config.toml` (`$XDG_CONFIG_HOME`, or `PRESTRON_CONFIG`):
+  defaults per kind (profile, CRF, preset, audio recipe, naming template), binary paths and
+  extra ignored folders, validated with zod. New `prestron config get|set|unset|edit|path|list`.
+  See `docs/configuration.md`.
+- Per-folder memory: the last kind and options chosen for a folder are restored by the CLI and
+  TUI (`Using remembered kind <kind> for this folder`), stored in
+  `~/.local/state/prestron/folders.json`.
+- `--audio opus|flac|aac|mp3|copy` on `encode` and `resume`.
+- `prestron completion bash|zsh|fish`, generated from the CLI definition.
+- README: install notes for Fedora (RPM Fusion), Ubuntu and macOS, a quick start per media
+  kind, a resume guide, configuration and more troubleshooting.
+
 ### Changed
 
 - Audit wave 1: hardened crash recovery and resume (PID identity checks, state-guarded job

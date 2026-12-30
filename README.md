@@ -25,8 +25,12 @@
 
 - [Features](#features)
 - [Safety guarantees](#safety-guarantees)
-- [Install on Pop!_OS / Ubuntu](#install-on-popos--ubuntu)
+- [Install](#install)
 - [Quick start](#quick-start)
+- [Quick start per media kind](#quick-start-per-media-kind)
+- [Resuming an interrupted batch](#resuming-an-interrupted-batch)
+- [Configuration](#configuration)
+- [Shell completion](#shell-completion)
 - [CLI reference](#cli-reference)
 - [Profiles](#profiles)
 - [FAQ](#faq)
@@ -40,6 +44,11 @@
 - **Interactive TUI** — navigate with keyboard (or mouse) to pick files, choose a profile, and
   watch live progress.
 - **Auto-classification** — detects movie / series / anime and picks a sensible CRF profile.
+- **Media kinds** — `--kind anime|series|movie|music|musicVideo` (or `/kind` in the TUI) applies
+  a tuned recipe: HEVC settings for video kinds, Opus/FLAC/AAC/MP3 for music.
+- **Config file and folder memory** — set defaults per kind, binary paths, naming templates and
+  extra ignored folders in `~/.config/prestron/config.toml`; the last kind and options you chose
+  for a folder are remembered for next time.
 - **Safe by default** — originals are never modified; outputs are encoded to a `.part` file,
   verified, then atomically promoted.
 - **Verified outputs** — every output is checked for resolution, stream counts, chapters,
@@ -67,43 +76,41 @@
 
 ---
 
-## Install on Pop!_OS / Ubuntu
+## Install
 
-### 1. Install Node.js ≥ 22
+You need **Node.js 22.13 or newer** and **FFmpeg 4.4 or newer built with libx265** (plus
+`libopus` if you encode music to Opus). Then install Prestron with npm.
 
-Prestron requires Node.js **≥ 22.13** (it uses the built-in `node:sqlite` module, which first
-appeared in Node 22.5 and no longer needs a flag from about 22.13; `.nvmrc` pins major 22). The Node version shipped by `apt` on Ubuntu/Pop!_OS is usually too old — use one
-of the options below instead.
+### 1. Node.js 22.13+
 
-**Option A — nvm (recommended):**
+Prestron uses the built-in `node:sqlite` module, which first appeared in Node 22.5 and no longer
+needs a flag from about 22.13 (`.nvmrc` pins major 22). Check with `node --version`.
+
+| System           | Command                                                     |
+| ---------------- | ----------------------------------------------------------- |
+| Fedora 41+       | `sudo dnf install nodejs` (check the version; else use nvm) |
+| Ubuntu / Pop!_OS | the `apt` package is usually too old: use nvm or NodeSource |
+| macOS            | `brew install node@22`                                      |
+| Any              | [nvm](https://github.com/nvm-sh/nvm): `nvm install 22`      |
+
+nvm, on any system:
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.0/install.sh | bash
 source ~/.bashrc          # or restart your terminal
 nvm install 22
-nvm use 22
 nvm alias default 22
-node --version            # should print v22.x.x or higher
+node --version            # v22.13.0 or newer
 ```
 
-**Option B — fnm (faster):**
-
-```bash
-curl -fsSL https://fnm.vercel.app/install | bash
-source ~/.bashrc
-fnm install 22
-fnm use 22
-fnm default 22
-```
-
-**Option C — NodeSource apt repository:**
+NodeSource on Ubuntu / Pop!_OS:
 
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
 ```
 
-### 2. Set up a global npm prefix (no sudo needed)
+To install global npm packages without sudo, set a user prefix:
 
 ```bash
 mkdir -p ~/.npm-global
@@ -112,14 +119,42 @@ echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
 source ~/.bashrc
 ```
 
-### 3. Install FFmpeg
+### 2. FFmpeg
+
+**Fedora.** Fedora's own `ffmpeg-free` package is built without libx265, so Prestron cannot
+encode HEVC with it. Enable [RPM Fusion](https://rpmfusion.org/Configuration) and swap in the
+full build:
+
+```bash
+sudo dnf install \
+  https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf swap ffmpeg-free ffmpeg --allowerasing
+```
+
+**Ubuntu / Pop!\_OS / Debian.** The distribution package includes libx265 and libopus:
 
 ```bash
 sudo apt install ffmpeg
-ffmpeg -version   # must be 4.4 or newer, built with libx265
 ```
 
-### 4. Install Prestron Media Encoder
+**macOS (Homebrew).** The Homebrew formula includes libx265 and libopus:
+
+```bash
+brew install ffmpeg
+```
+
+Check the build on any system:
+
+```bash
+ffmpeg -version                               # 4.4 or newer
+ffmpeg -hide_banner -encoders | grep -E 'libx265|libopus'
+```
+
+If ffmpeg lives somewhere unusual, point Prestron at it with `--ffmpeg-path` / `--ffprobe-path`,
+the `PRESTRON_FFMPEG` / `PRESTRON_FFPROBE` environment variables, or `[binaries]` in the
+[config file](#configuration).
+
+### 3. Prestron Media Encoder
 
 ```bash
 npm install -g prestron-media-encoder
@@ -152,6 +187,149 @@ The interactive TUI will guide you through:
 5. **Results** — measured savings, failures, and the location of `Prestron-Encoded/`.
 
 Encoded files appear in `Season 1/Prestron-Encoded/`.
+
+In the TUI, type `/` for the command list. `/kind` opens the media-kind picker; the startup
+screen suggests a kind from the file names and streams. If you picked a kind for this folder
+before, it is restored and the log says `Using remembered kind <kind> for this folder`.
+
+---
+
+## Quick start per media kind
+
+Every example previews first with `--dry-run` (nothing is written), then encodes with `--yes`.
+Outputs go to `Prestron-Encoded/` next to each source file; originals are never changed.
+
+**Anime** (10-bit HEVC, CRF 20, preset `slower`; keeps dual audio, ASS subtitles, fonts and
+chapters):
+
+```bash
+prestron encode ~/Videos/Anime/Frieren --kind anime --dry-run
+prestron encode ~/Videos/Anime/Frieren --kind anime --yes
+```
+
+**TV series** (CRF 22, preset `medium`; audio and subtitles copied):
+
+```bash
+prestron encode ~/Videos/TV/"The Expanse"/"Season 1" --kind series --yes
+```
+
+**Movies** (CRF 20, preset `slow`; HDR10 metadata kept, Dolby Vision profile 5 copied):
+
+```bash
+prestron encode ~/Videos/Movies --kind movie --yes
+prestron encode ~/Videos/Movies --kind movie --crf 18 --yes   # grainy or dark films
+```
+
+**Music** (audio only; scans audio files; Opus 160 kbps by default, tags kept):
+
+```bash
+prestron scan ~/Music/Albums --kind music
+prestron encode ~/Music/Albums --kind music --yes
+prestron encode ~/Music/Albums --kind music --audio flac --yes   # lossless archive
+```
+
+`--audio` accepts `opus`, `flac`, `aac`, `mp3` or `copy`. Cover art is kept for FLAC, AAC and
+MP3 outputs; ffmpeg cannot embed it in Opus.
+
+**Music videos** (CRF 20, original audio copied untouched):
+
+```bash
+prestron encode ~/Videos/MusicVideos --kind musicVideo --yes
+prestron encode ~/Videos/MusicVideos --kind musicVideo --audio aac --yes   # for older devices
+```
+
+Without `--kind`, the classifier picks a profile per file (movie, series, anime or
+conservative). See `prestron profiles` and [docs/profiles.md](docs/profiles.md).
+
+---
+
+## Resuming an interrupted batch
+
+Every run is journaled. If a run stops (Ctrl+C, closed terminal, crash, power cut), nothing that
+was already verified is lost, and the original files are untouched.
+
+```bash
+prestron status ~/Videos/Anime/Frieren            # what the journal knows (read-only)
+prestron resume ~/Videos/Anime/Frieren --dry-run  # what would be re-queued (read-only)
+prestron resume ~/Videos/Anime/Frieren            # finish the batch
+```
+
+- `resume` reuses the options stored with the batch (kind, profile, CRF, preset, ...). Flags you
+  pass override them, except that the kind of an active batch cannot be switched mid-batch.
+- Done files are skipped. Interrupted or failed files are re-queued; a file that was cut off
+  mid-encode starts again from the beginning (there is no mid-file resume yet).
+- `prestron encode <path> --yes` on the same folder also continues the batch.
+- In the TUI, a folder with unfinished jobs says so on startup; use `/resume`.
+- Exit code 5 means the run was interrupted before every file finished: run `resume`.
+
+Crash-recovery details are in [docs/recovery.md](docs/recovery.md).
+
+---
+
+## Configuration
+
+Settings live in `$XDG_CONFIG_HOME/prestron/config.toml` (usually
+`~/.config/prestron/config.toml`; the `PRESTRON_CONFIG` environment variable overrides the path).
+Every key is optional.
+
+```toml
+[defaults]                 # apply to every kind
+preset = "slow"
+branding = false
+
+[kinds.anime]              # per kind: anime, series, movie, music, musicVideo
+crf = 19
+
+[kinds.music]
+audio = "flac"             # opus | flac | aac | mp3 | copy
+
+[binaries]
+ffmpeg = "/opt/ffmpeg/bin/ffmpeg"
+
+[scan]
+ignore_dirs = ["Bonus", "Commentary"]   # added to the built-in ignore list
+```
+
+```bash
+prestron config path                       # where the file is
+prestron config edit                       # open it in $VISUAL / $EDITOR (creates a template)
+prestron config set kinds.anime.crf 19     # validated before writing
+prestron config get kinds.anime.crf
+prestron config unset kinds.anime.crf
+prestron config list                       # what is set; --keys lists every key
+```
+
+**Precedence** (highest first): CLI flags > per-folder memory > `[kinds.<kind>]` >
+`[defaults]` > the kind preset > built-in defaults. Binary paths: flag > environment variable >
+`[binaries]` > `ffmpeg` / `ffprobe` on `PATH`.
+
+**Per-folder memory.** The kind and options you choose for a folder (with `--kind`, `--crf`, ...
+on `encode`, or `/kind`, `/profile`, `/settings` in the TUI) are remembered in
+`$XDG_STATE_HOME/prestron/folders.json` (usually `~/.local/state/prestron/folders.json`), keyed
+by the folder's real path. Next time, the CLI and TUI start from them and print
+`Using remembered kind <kind> for this folder`. `--force` and `--overwrite` are never remembered.
+Delete the file to forget every folder.
+
+A broken config file stops commands with exit code 2 and a message naming the bad key;
+`prestron config edit` still works so you can fix it. Note that `config set` and `config unset`
+rewrite the file, so comments are not kept. Full reference:
+[docs/configuration.md](docs/configuration.md).
+
+---
+
+## Shell completion
+
+```bash
+# bash
+prestron completion bash > ~/.local/share/bash-completion/completions/prestron
+# zsh (any directory in $fpath), then restart zsh
+prestron completion zsh > "${fpath[1]}/_prestron"
+# fish
+prestron completion fish > ~/.config/fish/completions/prestron.fish
+```
+
+The scripts are generated from the CLI itself: commands, flags, `--kind` / `--profile` /
+`--preset` / `--audio` values and config keys all complete. Regenerate them after upgrading.
 
 ---
 
@@ -193,16 +371,29 @@ prestron report [path] --format json|csv|text
 
 # List built-in profiles
 prestron profiles
+
+# Settings file (see Configuration)
+prestron config get|set|unset|edit|path|list
+
+# Shell completion script
+prestron completion bash|zsh|fish
 ```
+
+Coming in a later release: `prestron doctor` (checks Node, ffmpeg builds, encoders and the
+journal, with fixes) and `prestron clean` (preview and remove orphan `.part` files and stale
+journal rows). They are not part of this version yet; `prestron --help` lists what is.
 
 ### Flags
 
 | Flag                    | Description                                                |
 | ----------------------- | ---------------------------------------------------------- |
 | `--yes` / `-y`          | Skip all confirmation prompts                              |
+| `--kind <kind>`         | `anime` \| `series` \| `movie` \| `music` \| `musicVideo`  |
 | `--profile <name>`      | `auto` \| `movie` \| `series` \| `anime` \| `conservative` |
 | `--crf <n>`             | Override CRF (0–51)                                        |
 | `--preset <name>`       | Override x265 preset                                       |
+| `--audio <recipe>`      | `opus` \| `flac` \| `aac` \| `mp3` \| `copy`               |
+| `--naming-template <t>` | Output file naming template                                |
 | `--overwrite`           | Re-encode even if a verified output already exists         |
 | `--force`               | Encode even if source is already HEVC/AV1/VP9              |
 | `--dry-run`             | Print plan and ffmpeg args without encoding                |
@@ -230,6 +421,7 @@ command accepts. Flags marked _Planned_ are documented for the roadmap and are n
 | 2    | Usage or config error                   |
 | 3    | Missing or incompatible FFmpeg          |
 | 4    | Insufficient disk space                 |
+| 5    | Interrupted before all files finished   |
 | 130  | Interrupted by Ctrl+C                   |
 
 ---
@@ -275,9 +467,11 @@ you ran the tool in.
 
 **Does it support HDR / Dolby Vision?**
 
-HDR sources are encoded in 10-bit and all color signaling metadata is copied. However,
-HDR10 static metadata and Dolby Vision RPU re-injection are out of scope for v1. A warning
-is shown for HDR sources.
+HDR10 sources are encoded in 10-bit with their colour signalling, and the HDR10 static
+metadata (mastering display, MaxCLL) is re-injected when the source has it. HDR10+ dynamic
+metadata is not preserved. Dolby Vision profile 5 sources are copied unchanged (re-encoding
+would give wrong colours); other Dolby Vision profiles are re-encoded as their HDR10 base layer
+only, with a warning.
 
 **Can I use hardware encoding (NVENC, VAAPI, QSV)?**
 
@@ -286,6 +480,40 @@ Not in v1. Hardware encoders are on the roadmap.
 ---
 
 ## Troubleshooting
+
+**"FFmpeg is missing the libx265 encoder" (exit code 3)**
+
+Your ffmpeg cannot encode HEVC. On Fedora this is the default `ffmpeg-free` package: switch to
+the RPM Fusion build (see [FFmpeg](#2-ffmpeg)). Check with
+`ffmpeg -hide_banner -encoders | grep libx265`. If you have several ffmpeg builds, choose one
+with `--ffmpeg-path`, `PRESTRON_FFMPEG` or `binaries.ffmpeg` in the config.
+
+**Music encode fails or falls back to another codec**
+
+Opus output needs an ffmpeg with `libopus` (`ffmpeg -hide_banner -encoders | grep libopus`).
+Choose another recipe with `--audio flac|aac|mp3`.
+
+**Exit code 2 with a config error**
+
+The message names the file and the bad key. Fix it with `prestron config edit`, or run with
+`PRESTRON_CONFIG=/dev/null` to ignore the file for one run.
+
+**The wrong kind or CRF is used for a folder**
+
+Prestron remembers the last kind and options per folder. Pass `--kind` / `--crf` to override
+them (the new values are remembered), or delete `~/.local/state/prestron/folders.json`. Run
+`prestron config list` to see config defaults that may apply.
+
+**"another Prestron instance is already encoding this folder"**
+
+Only one run per folder at a time. Wait for it, or if the other process is gone (for example
+after a crash), run the command again: stale locks are detected and taken over.
+
+**No video files found**
+
+Folders named `Prestron-Encoded`, `Sample(s)`, `Extras`, `Featurettes`, `Trailers` and similar
+are skipped, plus anything in `scan.ignore_dirs`. For music folders use `--kind music`, which
+scans audio files.
 
 **Banner is garbled in tmux / SSH**
 

@@ -61,3 +61,8 @@ override them), re-queues interrupted or failed files and skips ones already don
 interrupted file is re-encoded from the beginning; there is no mid-file resume. Use
 `prestron resume --dry-run` to see what would be re-queued without changing anything, and
 `prestron status` for the journal state.
+
+Options are resolved in this order: flags you pass, then the active batch's stored options,
+then the folder's remembered options, then `config.toml`, then the kind preset (see
+[configuration.md](configuration.md)). The kind of an active batch cannot be switched; finish
+the batch first.
