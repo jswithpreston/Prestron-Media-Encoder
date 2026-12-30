@@ -9,7 +9,7 @@
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, chmodSync, existsSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, renameSync } from "node:fs";
 import { getProcessStartTime } from "./processIdentity.js";
 import { suppressSqliteExperimentalWarning } from "../../platform/suppressExperimentalWarning.js";
 
@@ -169,10 +169,24 @@ class SqliteJournalStore implements JournalStore {
   constructor(dbPath: string) {
     const DatabaseSync = loadDatabaseSync();
     this.db = new DatabaseSync(dbPath);
+    try {
+      this.init(dbPath);
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  private init(dbPath: string): void {
     const isFile = dbPath !== ":memory:" && dbPath !== "";
 
     // Must be first so every later statement waits for locks instead of failing.
     this.db.exec("PRAGMA busy_timeout=5000");
+    if (isFile) this.integrityCheck();
     this.db.exec("PRAGMA foreign_keys=ON");
     this.db.exec("PRAGMA synchronous=FULL");
 
@@ -192,6 +206,23 @@ class SqliteJournalStore implements JournalStore {
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  /** PRAGMA quick_check; throws JournalCorruptError when the file is damaged. */
+  private integrityCheck(): void {
+    let rows: Record<string, unknown>[];
+    try {
+      rows = this.db.prepare("PRAGMA quick_check").all();
+    } catch (err) {
+      if (isCorruptionError(err)) {
+        throw new JournalCorruptError(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    }
+    const results = rows.map((r) => String(Object.values(r)[0]));
+    if (results.length !== 1 || results[0] !== "ok") {
+      throw new JournalCorruptError(results.slice(0, 5).join("; ") || "quick_check failed");
     }
   }
 
@@ -537,9 +568,34 @@ class SqliteJournalStore implements JournalStore {
     }));
   }
 
+  deleteJob(id: string): boolean {
+    const info = this.db
+      .prepare(`DELETE FROM jobs WHERE id = ? AND state NOT IN ('encoding','verifying')`)
+      .run(id);
+    return info.changes > 0;
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+/** The journal file failed PRAGMA quick_check or is not a SQLite database. */
+export class JournalCorruptError extends Error {
+  constructor(detail: string) {
+    super(`Journal database is corrupt: ${detail}`);
+    this.name = "JournalCorruptError";
+  }
+}
+
+/** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26), by code or message. */
+function isCorruptionError(err: unknown): boolean {
+  if (err instanceof JournalCorruptError) return true;
+  const e = err as { errcode?: unknown; message?: unknown } | null;
+  const code = typeof e?.errcode === "number" ? e.errcode & 0xff : null;
+  if (code === 11 || code === 26) return true;
+  const msg = typeof e?.message === "string" ? e.message : "";
+  return /malformed|not a database|database disk image|file is encrypted/i.test(msg);
 }
 
 // ---------------------------------------------------------------------------
@@ -593,5 +649,38 @@ function rowToJob(row: Record<string, unknown>): Job {
  * Use ':memory:' for in-memory databases (useful in tests).
  */
 export function createSqliteJournalStore(dbPath: string): JournalStore {
-  return new SqliteJournalStore(dbPath);
+  try {
+    return new SqliteJournalStore(dbPath);
+  } catch (err) {
+    if (dbPath === ":memory:" || dbPath === "" || !isCorruptionError(err)) throw err;
+    const backup = quarantineCorruptJournal(dbPath);
+    const store = new SqliteJournalStore(dbPath);
+    const reason = err instanceof Error ? err.message : String(err);
+    store.warnings.push(
+      `The job journal was corrupt and has been moved to ${backup}; a fresh journal was ` +
+        `started, so previous progress is no longer tracked. Run "prestron clean <folder> ` +
+        `--rebuild-journal --yes" to re-register finished outputs. (${reason})`,
+    );
+    return store;
+  }
+}
+
+/**
+ * Move a corrupt journal (and its -wal/-shm sidecars) aside as
+ * `<db>.corrupt-<timestamp>` so a fresh one can be created. Returns the backup path.
+ */
+export function quarantineCorruptJournal(dbPath: string, now: Date = new Date()): string {
+  const ts = now.toISOString().replace(/[:.]/g, "-");
+  const backup = `${dbPath}.corrupt-${ts}`;
+  renameSync(dbPath, backup);
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(dbPath + suffix)) {
+      try {
+        renameSync(dbPath + suffix, backup + suffix);
+      } catch {
+        /* best effort: a stale sidecar would be ignored or recreated */
+      }
+    }
+  }
+  return backup;
 }

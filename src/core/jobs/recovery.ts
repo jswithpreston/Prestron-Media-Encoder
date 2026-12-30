@@ -8,16 +8,20 @@
  *    `keepVerifiableParts`) and the job is re-queued.
  * 2. Jobs left in 'interrupted': lingering .part removed, job re-queued.
  * 3. Jobs in 'failed': re-queued while attempts < maxAttempts, else left failed.
- * 4. Jobs in 'done' whose output is missing or has the wrong size: re-queued.
- * 5. Orphaned .part files belonging to this root are removed. Processes that
+ * 4. Jobs in 'done' whose output is missing or empty: re-queued. When the
+ *    output exists and is non-empty but its size differs from the journal
+ *    (e.g. tags rewritten, remuxed by the user), the recorded size is refreshed
+ *    instead of re-encoding.
+ * 5. Orphaned .part files belonging to this root are removed. Subtrees whose
+ *    root is held by another live instance's lock are skipped. Processes that
  *    are not recorded in the journal are never signalled.
  */
 
 import { stat, unlink, readdir } from "node:fs/promises";
 import { readdirSync, readlinkSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Job, JournalStore } from "./journalStore.js";
-import { getLockHolderPid } from "./instanceLock.js";
+import { getForeignLockedRootChecker, getLockHolderPid } from "./instanceLock.js";
 import {
   isPidAlive,
   isSignalablePid,
@@ -42,6 +46,8 @@ export interface RecoveryReport {
   stalePartFilesRemoved: string[];
   jobsRequeued: string[];
   missingOutputsRequeued: string[];
+  /** Done jobs whose output exists but changed size: the journal size was refreshed. */
+  outputSizesRefreshed: string[];
   /** PIDs that were verified as ours and are now gone. */
   orphanedFfmpegPidsTerminated: number[];
   /** Journal PIDs not signalled (reused PID, unsupported platform, invalid). */
@@ -119,6 +125,7 @@ export async function recoverFolder(
     stalePartFilesRemoved: [],
     jobsRequeued: [],
     missingOutputsRequeued: [],
+    outputSizesRefreshed: [],
     orphanedFfmpegPidsTerminated: [],
     pidsSkipped: [],
     pidsStillRunning: [],
@@ -202,11 +209,16 @@ export async function recoverFolder(
       case "done": {
         // A finished job has no live ffmpeg; any recorded PID is ignored.
         const size = await fileSize(job.outputPath);
-        const sizeOk =
-          size !== null && size > 0 && (job.outputSize == null || job.outputSize === size);
-        if (!sizeOk) {
+        if (size === null || size === 0) {
           store.resetJobToPending(job.id);
           report.missingOutputsRequeued.push(job.sourcePath);
+        } else if (job.outputSize != null && job.outputSize !== size) {
+          try {
+            store.transitionJobState(job.id, "done", "done", { outputSize: size });
+            report.outputSizesRefreshed.push(job.sourcePath);
+          } catch {
+            /* state changed under us; leave it */
+          }
         }
         await removePart(partPath);
         break;
@@ -219,18 +231,27 @@ export async function recoverFolder(
     }
   }
 
-  await cleanOrphanedParts(rootPath, report, {
+  const orphans = await findOrphanedParts(rootPath, {
     knownParts,
-    protectedParts,
-    minAgeMs: options.orphanMinAgeMs ?? 10 * 60 * 1000,
+    protectedParts: new Set([...protectedParts, ...report.stalePartFilesRemoved]),
+    minAgeMs: options.orphanMinAgeMs ?? DEFAULT_ORPHAN_MIN_AGE_MS,
   });
+  for (const part of orphans) {
+    if (await tryUnlink(part)) report.stalePartFilesRemoved.push(part);
+  }
 
   return report;
 }
 
-interface SweepContext {
-  knownParts: Set<string>;
-  protectedParts: Set<string>;
+/** Unjournaled .part files younger than this are presumed in use. */
+export const DEFAULT_ORPHAN_MIN_AGE_MS = 10 * 60 * 1000;
+
+export interface OrphanSweepContext {
+  /** .part paths known from the journal: removable regardless of age. */
+  knownParts: ReadonlySet<string>;
+  /** .part paths that must never be touched. */
+  protectedParts: ReadonlySet<string>;
+  /** Unknown .part files younger than this are skipped. */
   minAgeMs: number;
 }
 
@@ -262,22 +283,25 @@ function isHeldOpen(path: string): boolean {
 }
 
 /**
- * Remove leftover .part files under rootPath's Prestron-Encoded directories.
- * Journal-known, non-running parts are removed; unknown ones only when older
- * than minAgeMs, not held open, and no other live instance holds this root's lock.
+ * List leftover .part files under root's Prestron-Encoded directories that are
+ * safe to delete (nothing is deleted here). Journal-known, non-protected parts
+ * qualify; unknown ones only when older than minAgeMs and not held open.
+ * Returns nothing when another live instance holds root's lock, and skips any
+ * subdirectory that is itself the root of another live instance's lock.
  */
-async function cleanOrphanedParts(
-  root: string,
-  report: RecoveryReport,
-  ctx: SweepContext,
-): Promise<void> {
-  let otherInstance: boolean;
+export async function findOrphanedParts(root: string, ctx: OrphanSweepContext): Promise<string[]> {
+  const found: string[] = [];
+  let isForeignLocked: (dir: string) => boolean;
   try {
-    otherInstance = getLockHolderPid(root) !== null;
+    if (getLockHolderPid(root) !== null) return found;
+    isForeignLocked = getForeignLockedRootChecker();
+    // An ancestor folder being encoded by another instance also owns this tree.
+    for (let dir = dirname(resolve(root)); dir !== dirname(dir); dir = dirname(dir)) {
+      if (isForeignLocked(dir)) return found;
+    }
   } catch {
-    otherInstance = true; // cannot tell: be conservative
+    return found; // cannot tell: be conservative
   }
-  if (otherInstance) return;
 
   const walk = async (dir: string, inEncoded: boolean): Promise<void> => {
     let entries;
@@ -289,11 +313,13 @@ async function cleanOrphanedParts(
     for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
+        // Another instance owns this subtree: its .part files may be live.
+        if (isForeignLocked(full)) continue;
         await walk(full, inEncoded || entry.name === "Prestron-Encoded");
         continue;
       }
       if (!inEncoded || !entry.isFile() || !entry.name.endsWith(".part")) continue;
-      if (ctx.protectedParts.has(full) || report.stalePartFilesRemoved.includes(full)) continue;
+      if (ctx.protectedParts.has(full)) continue;
       if (!ctx.knownParts.has(full)) {
         try {
           const st = await stat(full);
@@ -303,9 +329,10 @@ async function cleanOrphanedParts(
         }
         if (isHeldOpen(full)) continue;
       }
-      if (await tryUnlink(full)) report.stalePartFilesRemoved.push(full);
+      found.push(full);
     }
   };
 
   await walk(root, false);
+  return found;
 }
