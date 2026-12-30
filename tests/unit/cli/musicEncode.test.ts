@@ -28,7 +28,7 @@ import type { FfmpegCapabilities } from "../../../src/core/ffmpeg/capabilities.j
 
 const usable = ffmpegUsable({ encoders: ["libopus", "flac"] });
 const bins = { ffmpegPath: "ffmpeg", ffprobePath: "ffprobe" };
-const caps: FfmpegCapabilities = {
+const caps = {
   version: { major: 7, minor: 0, patch: 0, raw: "7.0" },
   hasLibx265: false,
   fpsModeFlag: "-fps_mode",

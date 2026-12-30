@@ -251,7 +251,7 @@ export function buildOutputName(ctx: NamingContext): string {
   const isAudio = mediaInfo.mediaClass === "audio" || ctx.audio === true;
 
   // Determine title: prefer episode show name, then format tags
-  let rawTitle = "";
+  let rawTitle: string;
   if (hasEpisode) {
     rawTitle = episode.show;
   } else {

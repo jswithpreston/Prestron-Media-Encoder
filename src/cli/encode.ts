@@ -494,7 +494,7 @@ async function runDryRun(
     }
     if (r.ffmpegArgs.length > 0) {
       console.log(
-        `   ffmpeg ${r.ffmpegArgs.map((a: string) => (a.includes(" ") ? `"${a}"` : a)).join(" ")}`,
+        `   ffmpeg ${r.ffmpegArgs.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ")}`,
       );
     }
     console.log("");

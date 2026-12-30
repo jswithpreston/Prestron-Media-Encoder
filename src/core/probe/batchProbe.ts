@@ -37,7 +37,7 @@ export async function probeBatch(
 
   const concurrency = Math.max(1, options?.concurrency ?? 4);
   const store = options?.journalStore;
-  const results: BatchProbeItem[] = new Array<BatchProbeItem>(total);
+  const results = new Array<BatchProbeItem>(total);
   let completed = 0;
   let nextIndex = 0;
 

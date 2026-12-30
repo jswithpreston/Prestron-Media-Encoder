@@ -31,7 +31,7 @@ export function getCalibratedRatio(
 ): CalibratedRatios {
   const heuristic = lookupCompressionRatio(codec, bpp, profileName, crfOverride);
 
-  let history: EncodeHistoryRecord[] = [];
+  let history: EncodeHistoryRecord[];
   try {
     history = store.getEncodeHistory(codec, profileName, 20);
   } catch {

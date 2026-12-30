@@ -93,8 +93,7 @@ export function EncodingScreen({
   totalSelected,
 }: EncodingScreenProps): React.ReactElement {
   const { files, activeFileIndex } = batchState;
-  const activeFile: BatchFile | undefined =
-    activeFileIndex >= 0 ? files[activeFileIndex] : undefined;
+  const activeFile = activeFileIndex >= 0 ? files[activeFileIndex] : undefined;
   const progress = activeFile?.progress ?? null;
 
   const done = files.filter((f) => f.phase === "done").length;

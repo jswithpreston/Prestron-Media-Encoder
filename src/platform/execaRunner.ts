@@ -37,7 +37,7 @@ export function createExecaRunner(timeoutMs: number = DEFAULT_TIMEOUT_MS): Proce
 }
 
 /** Default runner (30 min ceiling; probe callers pass their own shorter timeout). */
-export const execaRunner: ProcessRunner = createExecaRunner();
+export const execaRunner = createExecaRunner();
 
 /** Runner for quick capability probes. */
-export const shortExecaRunner: ProcessRunner = createExecaRunner(SHORT_TIMEOUT_MS);
+export const shortExecaRunner = createExecaRunner(SHORT_TIMEOUT_MS);

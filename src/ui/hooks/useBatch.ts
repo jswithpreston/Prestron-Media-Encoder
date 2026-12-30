@@ -264,7 +264,7 @@ export function useBatch(options: BatchOptions = {}): UseBatchReturn {
           path: item.scannedFile.path,
           sourceSizeBytes: item.scannedFile.sizeBytes,
           sourceMtimeMs: item.scannedFile.mtimeMs,
-          mediaInfo: item.mediaInfo ?? null,
+          mediaInfo: item.mediaInfo,
           episode: item.scannedFile.episode,
           plan: null,
           phase: item.mediaInfo ? "pending" : "failed",

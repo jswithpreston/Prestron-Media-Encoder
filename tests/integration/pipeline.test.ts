@@ -520,7 +520,7 @@ describe.skipIf(skipAll)("integration M2: encode → verify → promote", () => 
     expect(encResult.ok).toBe(false);
 
     // Final output file must not exist
-    let finalExists = false;
+    let finalExists: boolean;
     try {
       await stat(plan.outputFile);
       finalExists = true;
@@ -530,7 +530,7 @@ describe.skipIf(skipAll)("integration M2: encode → verify → promote", () => 
     expect(finalExists).toBe(false);
 
     // .part file must be cleaned up
-    let partExists = false;
+    let partExists: boolean;
     try {
       await stat(plan.partFile);
       partExists = true;
@@ -560,7 +560,7 @@ describe.skipIf(skipAll)("integration M2: encode → verify → promote", () => 
     const plan = buildPlan(info, cls, caps);
 
     // The output file already exists — simulate the "skip" check in the CLI
-    let outputExists = false;
+    let outputExists: boolean;
     try {
       const s = await stat(plan.outputFile);
       outputExists = s.size > 0;

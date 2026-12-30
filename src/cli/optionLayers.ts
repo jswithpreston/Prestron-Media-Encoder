@@ -68,8 +68,7 @@ export function resolveLayeredOptions(input: LayerInput): LayeredOptions {
     base = input.stored ?? builtin;
     if (input.stored?.kind != null) kindSource = "batch";
     if (input.memory) {
-      const kindChanged =
-        input.memory.kind !== undefined && (input.memory.kind ?? null) !== base.kind;
+      const kindChanged = input.memory.kind !== undefined && input.memory.kind !== base.kind;
       base = {
         ...base,
         // Option ids belong to a kind: a remembered kind without options starts clean.
