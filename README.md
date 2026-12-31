@@ -1,12 +1,16 @@
 # Prestron Media Encoder
 
-> Interactive CLI tool for batch-encoding movies, TV series and anime to HEVC (H.265) using
-> FFmpeg — without ever touching your originals.
+> Interactive CLI tool for batch-encoding movies, TV series, anime and music videos to HEVC
+> (H.265), and music to Opus / FLAC / AAC / MP3, using FFmpeg — without ever touching your
+> originals. Long encodes resume mid-file after a crash or Ctrl-C.
 >
-> **Status: alpha (`0.1.0-alpha.x`).** Interfaces and flags may change between releases.
+> **Status: release candidate (`1.0.0-rc.2`).** Install it with `@next` (see [Install](#install));
+> the plain `npm install` still gives the older `0.1.0` alpha until 1.0.0 is released.
+> Changes per release: [CHANGELOG](CHANGELOG.md) and
+> [GitHub Releases](https://github.com/jswithpreston/Prestron-Media-Encoder/releases).
 
 [![CI](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml/badge.svg)](https://github.com/jswithpreston/Prestron-Media-Encoder/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/prestron-media-encoder)](https://www.npmjs.com/package/prestron-media-encoder)
+[![npm next](https://img.shields.io/npm/v/prestron-media-encoder/next?label=npm%40next)](https://www.npmjs.com/package/prestron-media-encoder?activeTab=versions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ```
@@ -16,7 +20,7 @@
 ██╔═══╝ ██╔══██╗██╔══╝  ╚════██║   ██║   ██╔══██╗██║   ██║██║╚██╗██║
 ██║     ██║  ██║███████╗███████║   ██║   ██║  ██║╚██████╔╝██║ ╚████║
 ╚═╝     ╚═╝  ╚═╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝
-                  Media Encoder  (alpha)
+                  Media Encoder  v1.0
 ```
 
 ---
@@ -58,6 +62,11 @@
   longer than 20 minutes (or with `--resumable`) is encoded in checkpointed segments, so an
   interrupted file resumes from its last verified segment
   ([design](docs/segment-resume.md)).
+- **Ctrl-C is safe** — during an encode the TUI asks `Cancel? (y/N)`; on Y the current file is
+  stopped cleanly, the journal records where you were, and `prestron resume` picks it up
+  (segmented files restart from their last verified segment).
+- **Health and housekeeping** — `prestron doctor` checks ffmpeg, encoders, the journal and disk
+  space; `prestron clean` previews and removes leftover `.part` files and stale records.
 - **Measured savings** — only reports space saved from real, verified file sizes.
 - **Non-interactive mode** — scriptable with `--yes` and `--dry-run`; `--json` gives JSON
   from `analyze`, `status`, `verify`, `doctor`, `clean`, `kinds`, `profiles` and dry runs, and
@@ -74,8 +83,8 @@
 4. **Recovery after a crash.** Stale `.part` files are deleted and interrupted jobs are marked
    for re-queueing; run `prestron resume` (or start a new encode) to finish them.
 5. **Disk space is checked** once per run, before encoding starts: the combined size of the
-   queued sources (plus headroom) is compared with free space on each output volume. It is not
-   re-checked before every file.
+   queued sources (plus headroom, plus room for the largest segmented file to be joined) is
+   compared with free space on each output volume. It is not re-checked before every file.
 
 ---
 
@@ -159,16 +168,23 @@ the `PRESTRON_FFMPEG` / `PRESTRON_FFPROBE` environment variables, or `[binaries]
 
 ### 3. Prestron Media Encoder
 
+During the 1.0 release candidate, install from the `next` tag:
+
 ```bash
-npm install -g prestron-media-encoder
-prestron --version
+npm install -g prestron-media-encoder@next
+prestron --version        # prestron-media-encoder v1.0.0-rc.2
+prestron doctor           # checks ffmpeg, encoders, journal and disk space
 ```
+
+After 1.0.0 is released, a plain `npm install -g prestron-media-encoder` is enough.
 
 Or run without installing:
 
 ```bash
-npx prestron-media-encoder --version
+npx prestron-media-encoder@next --version
 ```
+
+To update later, run the same install command again.
 
 ---
 
@@ -181,22 +197,41 @@ prestron
 pme
 ```
 
-The interactive TUI will guide you through:
+Prestron scans the folder and shows a startup card: the files found, their resolution and codec,
+an analysis (how many to encode, skip or are marginal) and the estimated savings. Then you work
+at the prompt — type `/` for the command list:
 
-1. **File selection** — all video files are listed; toggle with Space, confirm with Enter.
-2. **Profile** — auto-detected (movie / series / anime) with reasons shown. Override if needed.
-3. **Plan review** — see the exact settings, any warnings, and a naming preview.
-4. **Encoding** — live progress bar per file and for the whole batch.
-5. **Results** — measured savings, failures, and the location of `Prestron-Encoded/`.
+| Command      | What it does                                                      |
+| ------------ | ----------------------------------------------------------------- |
+| `/encode`    | Pick files (Space to toggle, Enter to confirm) and start encoding |
+| `/kind`      | Pick a media kind: anime, series, movie, music, music video       |
+| `/profile`   | Choose an encoding profile                                        |
+| `/files`     | Browse every file with its estimate and recommendation            |
+| `/info <n>`  | Inspect one file: streams, reasons and the exact settings         |
+| `/analyze`   | Show the plan and reasons per file                                |
+| `/calibrate` | Run a 20 s sample encode to measure the real compression ratio    |
+| `/force`     | Toggle "Encode anyway" for marginal or already-efficient files    |
+| `/settings`  | Quality (CRF), x265 preset, branding, mouse, "Encode anyway"      |
+| `/status`    | Batch status and active jobs                                      |
+| `/resume`    | Continue an interrupted batch                                     |
+| `/verify`    | Re-verify the files in `Prestron-Encoded/`                        |
+| `/report`    | Show or export results (JSON / CSV / text)                        |
+| `/scan`      | Rescan this folder or another path                                |
+| `/cancel`    | Abort the current encode safely                                   |
+| `/help`      | Keybindings and commands                                          |
+| `/quit`      | Exit                                                              |
 
-Encoded files appear in `Season 1/Prestron-Encoded/`.
+While encoding you see a live progress bar per file and for the batch. Encoded files appear in
+`Season 1/Prestron-Encoded/`; the originals are left as they are.
 
-In the TUI, type `/` for the command list. `/kind` opens the media-kind picker; the startup
-screen suggests a kind from the file names and streams. If you picked a kind for this folder
-before, it is restored and the log says `Using remembered kind <kind> for this folder`.
-When the startup card counts files as marginal (already low bitrate) or skip (already
-efficient), `/force` (or "Encode anyway" in `/settings`) counts them as encodes and re-encodes
-HEVC/AV1/VP9 video instead of copying it; like `--force`, it is not remembered for the folder.
+The startup screen suggests a kind from the file names and streams. If you picked a kind for this
+folder before, it is restored and the log says `Using remembered kind <kind> for this folder`.
+
+**"Marginal" is advice, not a block.** Files that are already at a low bitrate (for example 720p
+H.264 around 1 Mbit/s) are counted as marginal because re-encoding saves little. `/encode` still
+encodes H.264 and older codecs at any bitrate. HEVC/AV1/VP9 video is copied rather than
+re-encoded unless you turn on `/force` (or "Encode anyway" in `/settings`), which also counts
+marginal files as encodes in the analysis. Like `--force`, it is not remembered for the folder.
 
 ---
 
